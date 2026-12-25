@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 #include "gladllm/ModelDescriptor.h"
 
@@ -17,6 +18,7 @@ public:
     QString idForRepo(const QString &repo) const;
     QString quantIdForFile(const QString &repo, const QString &fileName) const;
     QString defaultIdForTask(const QString &task) const;
+    QStringList defaultIdsForTask(const QString &task) const;
     QList<const ModelDescriptor *> forTask(const QString &task) const;
     const ModelTaskBinding *binding(const QString &modelId, const QString &task) const;
     int visionTokensFor(const ModelDescriptor &model, const QString &task) const;

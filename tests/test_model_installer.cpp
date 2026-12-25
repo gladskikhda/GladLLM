@@ -1039,11 +1039,140 @@ private slots:
 
         const QVariantList choices = s->installer->defaultTaskChoices(2LL << 30);
         QCOMPARE(choiceFor(choices, QStringLiteral("blockRecognition")).value(QStringLiteral("quantId")).toString(), QStringLiteral("Q8_0"));
-        QCOMPARE(choiceFor(choices, QStringLiteral("decision")).value(QStringLiteral("quantId")).toString(),
-                 QStringLiteral("Q8_0"));  // the q8_0 weights still fit a 2 GiB budget
+        QCOMPARE(choiceFor(choices, QStringLiteral("decision")).value(QStringLiteral("quantId")).toString(), QStringLiteral("Q4_K_M"));
         QCOMPARE(choiceFor(choices, QStringLiteral("layout")).value(QStringLiteral("quantId")).toString(), QStringLiteral("Q8_0"));
         QCOMPARE(choiceFor(choices, QStringLiteral("fix")).value(QStringLiteral("quantId")).toString(),
                  QStringLiteral("IQ4_XS"));  // nothing of qwen3.5-4b fits → the smallest
+    }
+
+    void defaultTaskChoicesFallsBackToLighterModelWhenVramExceedsBudget()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+
+        TaskRegistry tasks;
+        tasks.registerTask(QStringLiteral("translate"), QStringLiteral("Translation"));
+        tasks.setDefaultTask(QStringLiteral("translate"));
+
+        ModelDescriptor big;
+        big.id = QStringLiteral("big");
+        big.title = QStringLiteral("Big 7B");
+        big.files.repo = QStringLiteral("org/big-gguf");
+        big.files.quants = {
+            makeQuant(QStringLiteral("q4_k_m"), QStringLiteral("big-Q4_K_M.gguf"), 5LL << 30),
+        };
+        big.memory.valid = true;
+        big.memory.nLayer = 32;
+        big.memory.nKvLayers = 32;
+        big.memory.nHead = 32;
+        big.memory.nKvHead = 8;
+        big.memory.headDim = 128;
+        big.memory.nEmbd = 4096;
+        big.memory.nFf = 14336;
+        ModelTaskBinding bigRole;
+        bigRole.isDefault = true;
+        bigRole.defaultRank = 1;
+        big.tasks.insert(QStringLiteral("translate"), bigRole);
+
+        ModelDescriptor small;
+        small.id = QStringLiteral("small");
+        small.title = QStringLiteral("Small 1.8B");
+        small.files.repo = QStringLiteral("org/small-gguf");
+        small.files.quants = {
+            makeQuant(QStringLiteral("q4_k_m"), QStringLiteral("small-Q4_K_M.gguf"), 1500000000LL),
+            makeQuant(QStringLiteral("q3_k_m"), QStringLiteral("small-Q3_K_M.gguf"), 1100000000LL),
+        };
+        small.memory.valid = true;
+        small.memory.nLayer = 24;
+        small.memory.nKvLayers = 24;
+        small.memory.nHead = 16;
+        small.memory.nKvHead = 4;
+        small.memory.headDim = 128;
+        small.memory.nEmbd = 2048;
+        small.memory.nFf = 5504;
+        ModelTaskBinding smallRole;
+        smallRole.defaultRank = 2;
+        small.tasks.insert(QStringLiteral("translate"), smallRole);
+
+        KnownModels models;
+        models.set({big, small});
+
+        FakeRuntimeSettings settings;
+        settings.runtimeRootDir_ = QDir(root.path()).filePath(QStringLiteral("app"));
+        settings.runtimeModelsDir_ = QDir(root.path()).filePath(QStringLiteral("models"));
+        settings.managedTasks_ = {QStringLiteral("translate")};
+
+        const QString presetsPath = QDir(root.path()).filePath(QStringLiteral("launch-presets.json"));
+        {
+            QFile f(presetsPath);
+            if (f.open(QIODevice::WriteOnly))
+                f.write(QByteArrayLiteral("{ \"schemaVersion\": 1, \"profiles\": [] }").constData());
+        }
+        LaunchProfileStore launchProfiles(settings, models, presetsPath);
+        InstalledState installed(settings);
+        RuntimeController runtime(settings, launchProfiles, tasks, models, &installed);
+        ModelInstaller installer(settings, runtime, installed, tasks, models);
+
+        auto *quantList = qobject_cast<ModelQuantModel *>(installer.quantModel(QStringLiteral("translate")));
+        QVERIFY(quantList != nullptr);
+        const QVariantMap bigQ4 = quantList->rowFor(QStringLiteral("big")).value(QStringLiteral("quants")).toList().first().toMap();
+        QVERIFY(bigQ4.value(QStringLiteral("size")).toLongLong() <= (6LL << 30));
+        QVERIFY(bigQ4.value(QStringLiteral("vramBytes")).toLongLong() > (6LL << 30));
+        QVERIFY(bigQ4.value(QStringLiteral("vramBytes")).toLongLong() <= (8LL << 30));
+
+        QVariantMap pick = choiceFor(installer.defaultTaskChoices(8LL << 30), QStringLiteral("translate"));
+        QCOMPARE(pick.value(QStringLiteral("key")).toString(), QStringLiteral("big"));
+        QCOMPARE(pick.value(QStringLiteral("quantId")).toString(), QStringLiteral("Q4_K_M"));
+
+        pick = choiceFor(installer.defaultTaskChoices(6LL << 30), QStringLiteral("translate"));
+        QCOMPARE(pick.value(QStringLiteral("key")).toString(), QStringLiteral("small"));
+        QCOMPARE(pick.value(QStringLiteral("quantId")).toString(), QStringLiteral("Q4_K_M"));
+
+        pick = choiceFor(installer.defaultTaskChoices(1LL << 30), QStringLiteral("translate"));
+        QCOMPARE(pick.value(QStringLiteral("key")).toString(), QStringLiteral("small"));
+        QCOMPARE(pick.value(QStringLiteral("quantId")).toString(), QStringLiteral("Q3_K_M"));
+
+        const QString sub = QDir(settings.runtimeModelsDir_).filePath(QStringLiteral("org__small-gguf"));
+        QVERIFY(QDir().mkpath(sub));
+        ModelEntry smallEntry;
+        smallEntry.id = QStringLiteral("org__small-gguf_Q4_K_M");
+        smallEntry.title = QStringLiteral("Small 1.8B");
+        smallEntry.repo = QStringLiteral("org/small-gguf");
+        smallEntry.dir = sub;
+        smallEntry.modelPath = writeGguf(sub, QStringLiteral("small-Q4_K_M.gguf"));
+        smallEntry.origin = ModelOrigin::Managed;
+        smallEntry.quantization = QStringLiteral("Q4_K_M");
+        smallEntry.tasks = {QStringLiteral("translate")};
+        QVERIFY(!smallEntry.modelPath.isEmpty());
+
+        QString err;
+        QVERIFY2(ModelRegistry::save(tasks, settings.runtimeModelsDir_, {smallEntry}, err), qPrintable(err));
+        installer.refreshInstalled();
+
+        pick = choiceFor(installer.defaultTaskChoices(6LL << 30), QStringLiteral("translate"));
+        QCOMPARE(pick.value(QStringLiteral("key")).toString(), QStringLiteral("small"));
+        QCOMPARE(pick.value(QStringLiteral("quantId")).toString(), QStringLiteral("Q4_K_M"));
+
+        pick = choiceFor(installer.defaultTaskChoices(8LL << 30), QStringLiteral("translate"));
+        QCOMPARE(pick.value(QStringLiteral("key")).toString(), QStringLiteral("small"));
+        QCOMPARE(pick.value(QStringLiteral("quantId")).toString(), QStringLiteral("Q4_K_M"));
+
+        ModelDescriptor cardless = big;
+        cardless.memory = ModelMemoryCard{};
+        KnownModels cardlessModels;
+        cardlessModels.set({cardless, small});
+        FakeRuntimeSettings cardlessSettings;
+        cardlessSettings.runtimeRootDir_ = QDir(root.path()).filePath(QStringLiteral("app2"));
+        cardlessSettings.runtimeModelsDir_ = QDir(root.path()).filePath(QStringLiteral("models2"));
+        cardlessSettings.managedTasks_ = {QStringLiteral("translate")};
+        LaunchProfileStore cardlessLaunch(cardlessSettings, cardlessModels, presetsPath);
+        InstalledState cardlessState(cardlessSettings);
+        RuntimeController cardlessRuntime(cardlessSettings, cardlessLaunch, tasks, cardlessModels, &cardlessState);
+        ModelInstaller cardlessInstaller(cardlessSettings, cardlessRuntime, cardlessState, tasks, cardlessModels);
+
+        pick = choiceFor(cardlessInstaller.defaultTaskChoices(6LL << 30), QStringLiteral("translate"));
+        QCOMPARE(pick.value(QStringLiteral("key")).toString(), QStringLiteral("big"));
+        QCOMPARE(pick.value(QStringLiteral("quantId")).toString(), QStringLiteral("Q4_K_M"));
     }
 
     // A quant already on disk beats a better download: the wizard must not

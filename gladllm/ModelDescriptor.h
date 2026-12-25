@@ -63,6 +63,7 @@ struct ModelTaskBinding {
     QString alias;
     QList<LaunchParameter> launch;
     bool isDefault = false;
+    int defaultRank = 0;
     bool wholePage = false;
     QJsonObject appFields;
 };

@@ -24,6 +24,7 @@ class TestKnownModels : public QObject
 private slots:
     void visionTokensFollowTheTaskAndTheModel();
     void defaultsAndReposAnswerWhatTheProfilesAnswer();
+    void defaultIdsForTaskOrdersByRankAndPreservesLegacyIsDefault();
 };
 
 void TestKnownModels::visionTokensFollowTheTaskAndTheModel()
@@ -115,6 +116,60 @@ void TestKnownModels::defaultsAndReposAnswerWhatTheProfilesAnswer()
     QCOMPARE(t1Models.at(0)->id, QStringLiteral("ext-only"));
     QCOMPARE(t1Models.at(1)->id, QStringLiteral("beta"));
     QCOMPARE(t1Models.at(2)->id, QStringLiteral("alpha"));
+}
+
+void TestKnownModels::defaultIdsForTaskOrdersByRankAndPreservesLegacyIsDefault()
+{
+    using gladllm::ModelDescriptor;
+    using gladllm::ModelTaskBinding;
+
+    {
+        ModelDescriptor a;
+        a.id = QStringLiteral("A");
+        ModelTaskBinding aBind;
+        aBind.isDefault = true;
+        aBind.defaultRank = 0;
+        a.tasks.insert(QStringLiteral("translate"), aBind);
+
+        gladllm::KnownModels models;
+        models.set({a});
+        QCOMPARE(models.defaultIdsForTask(QStringLiteral("translate")), QStringList{QStringLiteral("A")});
+    }
+
+    {
+        ModelDescriptor b;
+        b.id = QStringLiteral("B");
+        ModelTaskBinding bBind;
+        bBind.defaultRank = 2;
+        b.tasks.insert(QStringLiteral("translate"), bBind);
+
+        ModelDescriptor c;
+        c.id = QStringLiteral("C");
+        ModelTaskBinding cBind;
+        cBind.defaultRank = 1;
+        c.tasks.insert(QStringLiteral("translate"), cBind);
+
+        ModelDescriptor unranked;
+        unranked.id = QStringLiteral("U");
+        unranked.tasks.insert(QStringLiteral("translate"), ModelTaskBinding{});
+        unranked.tasks.insert(QStringLiteral("unranked-task"), ModelTaskBinding{});
+
+        ModelDescriptor ext;
+        ext.id = QStringLiteral("EXT");
+        ext.externalOnly = true;
+        ModelTaskBinding extBind;
+        extBind.isDefault = true;
+        extBind.defaultRank = 1;
+        ext.tasks.insert(QStringLiteral("translate"), extBind);
+        ext.tasks.insert(QStringLiteral("ext-only"), extBind);
+
+        gladllm::KnownModels models;
+        models.set({ext, b, c, unranked});
+        QCOMPARE(models.defaultIdsForTask(QStringLiteral("translate")), (QStringList{QStringLiteral("C"), QStringLiteral("B")}));
+        QCOMPARE(models.defaultIdsForTask(QStringLiteral("unranked-task")), QStringList{QStringLiteral("U")});
+        QVERIFY(models.defaultIdsForTask(QStringLiteral("ext-only")).isEmpty());
+        QVERIFY(models.defaultIdsForTask(QStringLiteral("unknown")).isEmpty());
+    }
 }
 
 QTEST_MAIN(TestKnownModels)

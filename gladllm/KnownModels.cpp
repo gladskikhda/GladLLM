@@ -110,6 +110,36 @@ QString KnownModels::defaultIdForTask(const QString &task) const
     return QString();
 }
 
+QStringList KnownModels::defaultIdsForTask(const QString &task) const
+{
+    struct RankedCandidate {
+        QString id;
+        int rank = 0;
+    };
+    QList<RankedCandidate> ranked;
+    for (const ModelDescriptor &model : m_models) {
+        if (model.externalOnly)
+            continue;
+        const ModelTaskBinding *taskBinding = bindingFor(model, task);
+        if (!taskBinding)
+            continue;
+        const int rank = taskBinding->defaultRank > 0 ? taskBinding->defaultRank : (taskBinding->isDefault ? 1 : 0);
+        if (rank > 0)
+            ranked.append({model.id, rank});
+    }
+    std::stable_sort(ranked.begin(), ranked.end(), [](const RankedCandidate &a, const RankedCandidate &b) { return a.rank < b.rank; });
+    QStringList out;
+    out.reserve(ranked.size());
+    for (const RankedCandidate &candidate : ranked)
+        out.append(candidate.id);
+    if (out.isEmpty()) {
+        const QString fallback = defaultIdForTask(task);
+        if (!fallback.isEmpty())
+            out.append(fallback);
+    }
+    return out;
+}
+
 QList<const ModelDescriptor *> KnownModels::forTask(const QString &task) const
 {
     QList<const ModelDescriptor *> out;
