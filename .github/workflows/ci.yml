@@ -1,0 +1,88 @@
+# Continuous verification for GladLLM — two tiers on purpose (mirrors GladOCR ADR 121).
+#
+#   format          every push/PR: clang-format check, no Qt, ~30 s
+#   build-and-test  workflow_dispatch only: configure -> build -> ctest
+#
+#   TODO(provision-qt): install Qt 6.10.3 into ${{ matrix.qt_prefix }} with
+#   jurplel/install-qt-action (aqtinstall; `cache: true`) and drop the
+#   QT_PREFIX_* placeholders below. Per host the arch is gcc_64 (Linux),
+#   macos (universal), and msvc2022_64 (Windows, plus ilammy/msvc-dev-cmd and
+#   vcpkg for ZLIB, triplet x64-windows).
+
+name: CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format:
+    name: Format
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format
+      - name: clang-format
+        run: scripts/check.sh --format-only
+
+  build-and-test:
+    name: ${{ matrix.name }}
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-14
+            qt_prefix: ${{ github.workspace }}/Qt/6.10.3/macos
+          - name: Linux
+            os: ubuntu-24.04
+            qt_prefix: ${{ github.workspace }}/Qt/6.10.3/gcc_64
+          - name: Windows
+            os: windows-2022
+            qt_prefix: C:/Qt/6.10.3/msvc2022_64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # TODO(provision-qt): install Qt 6.10.3 into ${{ matrix.qt_prefix }}.
+      - name: Show the Qt prefix in use
+        shell: bash
+        run: echo "QT_PREFIX=${{ matrix.qt_prefix }}"
+
+      - name: Toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev clang-format
+
+      - name: Toolchain (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+
+      - name: Configure, build, test, format check
+        shell: bash
+        env:
+          BUILD_DIR: ${{ github.workspace }}/build-ci
+          BUILD_TYPE: Debug
+        run: |
+          set -euo pipefail
+          export QT_PREFIX='${{ matrix.qt_prefix }}'
+          scripts/check.sh --configure

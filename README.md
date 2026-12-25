@@ -191,24 +191,29 @@ host sources:
 ### macOS / Linux
 
 ```sh
-cmake -S extern/gladllm -B build/gladllm \
-  -DCMAKE_PREFIX_PATH=/path/to/Qt/6.10.3/<platform>
-cmake --build build/gladllm -j
-ctest --test-dir build/gladllm --output-on-failure
+cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.10.3/<platform>
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+Or run the verification script (configure → build → test → `clang-format`):
+
+```sh
+scripts/check.sh
+scripts/check.sh --format-only
 ```
 
 ### Windows (MSVC 2022 x64 + vcpkg)
 
-Run inside an MSVC 2022 x64 Developer Command Prompt (or through
-`scripts\msvcenv.cmd` in the GladOCR repository):
+Run inside an MSVC 2022 x64 Developer Command Prompt:
 
 ```bat
-cmake -S extern/gladllm -B build/gladllm -G Ninja ^
+cmake -S . -B build -G Ninja ^
   -DCMAKE_PREFIX_PATH=C:/Qt/6.10.3/msvc2022_64 ^
   -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
-cmake --build build/gladllm -j
+cmake --build build -j
 set PATH=C:\Qt\6.10.3\msvc2022_64\bin;%PATH%
-ctest --test-dir build/gladllm --output-on-failure
+ctest --test-dir build --output-on-failure
 ```
 
 ## Versioning and how a fix travels
@@ -220,3 +225,9 @@ ctest --test-dir build/gladllm --output-on-failure
   app.
 - An API change is a new minor or major tag, never a silent edit of an existing
   tag. While the module is young, an app may track a branch between releases.
+
+## History
+
+This repository was extracted from `GladOCR` via `git subtree split -P extern/gladllm`.
+For history before the split, see tag `gladllm/pre-split` in
+https://github.com/gladskikhda/GladOCR.
