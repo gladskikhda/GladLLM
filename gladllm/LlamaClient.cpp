@@ -1,9 +1,13 @@
 #include "gladllm/LlamaClient.h"
 
+#include <algorithm>
+#include <limits>
 #include <memory>
+#include <utility>
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
@@ -16,7 +20,46 @@ namespace gladllm {
 
 namespace {
 constexpr qint64 kMaxResponseBytes = 64 * 1024 * 1024;
+constexpr int kMaxStreamExcerptChars = 1200;
+
+struct StreamState {
+    QByteArray lineBuffer;
+    QByteArray errorBody;
+    QString excerpt;
+    qint64 totalBytes = 0;
+    bool doneSeen = false;
+    bool finished = false;
+    StreamChunkCallback onData;
+};
+
+void appendStreamExcerpt(QString &excerpt, const QByteArray &payload)
+{
+    if (excerpt.size() >= kMaxStreamExcerptChars)
+        return;
+    const QJsonDocument doc = QJsonDocument::fromJson(payload);
+    if (doc.isObject()) {
+        const QJsonObject root = doc.object();
+        const QJsonArray choices = root.value(QStringLiteral("choices")).toArray();
+        if (!choices.isEmpty()) {
+            const QJsonObject choice = choices.first().toObject();
+            QString piece = choice.value(QStringLiteral("delta")).toObject().value(QStringLiteral("content")).toString();
+            if (piece.isEmpty())
+                piece = choice.value(QStringLiteral("text")).toString();
+            if (!piece.isEmpty()) {
+                excerpt += piece;
+                return;
+            }
+        }
+        const QJsonValue delta = root.value(QStringLiteral("delta"));
+        if (delta.isString() && !delta.toString().isEmpty()) {
+            excerpt += delta.toString();
+            return;
+        }
+    }
+    if (excerpt.isEmpty())
+        excerpt = QString::fromUtf8(payload).simplified();
 }
+}  // namespace
 
 QUrl LlamaClient::endpointUrl(const QString &baseUrl, const QString &endpointPath)
 {
@@ -165,11 +208,255 @@ void LlamaClient::startPost(
     });
 }
 
+QFuture<HttpResponse>
+LlamaClient::postJsonStream(const QUrl &url, const QByteArray &body, const QString &apiKey, const QString &modelId, int connectionTimeoutMs, int idleTimeoutMs, StreamChunkCallback onData)
+{
+    auto promise = std::make_shared<QPromise<HttpResponse>>();
+    promise->start();
+    QFuture<HttpResponse> future = promise->future();
+
+    auto trace = std::make_shared<RequestJournal::Record>();
+    trace->at = QDateTime::currentDateTime();
+    trace->endpoint = displayUrl(url);
+    trace->model = modelId;
+    trace->requestBytes = int(body.size());
+
+    auto *socket = new QTcpSocket(&m_network);
+    m_connectSocket = socket;
+    m_connectPromise = promise;
+    const auto finish = [this, socket, promise, trace](HttpResponse response) {
+        if (promise->future().isFinished())
+            return;
+        if (m_connectSocket == socket)
+            m_connectPromise.reset();
+        socket->disconnect();
+        socket->deleteLater();
+        trace->durationMs = trace->at.msecsTo(QDateTime::currentDateTime());
+        trace->error = response.error;
+        RequestJournal::instance().record(*trace);
+        promise->addResult(std::move(response));
+        promise->finish();
+    };
+    auto *timer = new QTimer(socket);
+    timer->setSingleShot(true);
+    const bool https = url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0;
+    const quint16 port = quint16(url.port(https ? 443 : 80));
+
+    QObject::connect(timer, &QTimer::timeout, socket, [finish, url, connectionTimeoutMs]() {
+        finish(HttpResponse{false, {}, QCoreApplication::translate("LlamaClient", "Connection to %1 timed out after %2 ms").arg(displayUrl(url)).arg(connectionTimeoutMs)});
+    });
+    QObject::connect(socket, &QTcpSocket::errorOccurred, socket, [finish, socket, url](QAbstractSocket::SocketError) {
+        finish(HttpResponse{false, {}, QCoreApplication::translate("LlamaClient", "Connection to %1 failed: %2").arg(displayUrl(url), socket->errorString())});
+    });
+    QObject::connect(socket, &QTcpSocket::connected, socket, [this, socket, timer, promise, url, body, apiKey, idleTimeoutMs, trace, onData = std::move(onData)]() mutable {
+        timer->stop();
+        socket->disconnect();
+        if (m_connectSocket == socket) {
+            m_connectSocket.clear();
+            m_connectPromise.reset();
+        }
+        socket->abort();
+        socket->deleteLater();
+        startPostStream(promise, url, body, apiKey, idleTimeoutMs, trace, std::move(onData));
+    });
+
+    timer->start(connectionTimeoutMs);
+    socket->connectToHost(url.host(), port);
+    return future;
+}
+
+void LlamaClient::startPostStream(const std::shared_ptr<QPromise<HttpResponse>> &promise,
+                                  const QUrl &url,
+                                  const QByteArray &body,
+                                  const QString &apiKey,
+                                  int idleTimeoutMs,
+                                  const std::shared_ptr<RequestJournal::Record> &trace,
+                                  StreamChunkCallback onData)
+{
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader("Accept", "text/event-stream");
+    if (!apiKey.isEmpty())
+        request.setRawHeader("Authorization", "Bearer " + apiKey.toUtf8());
+
+    QNetworkReply *reply = m_network.post(request, body);
+    m_currentReply = reply;
+
+    auto state = std::make_shared<StreamState>();
+    state->onData = std::move(onData);
+
+    auto *timer = new QTimer(reply);
+    timer->setSingleShot(true);
+    QObject::connect(timer, &QTimer::timeout, reply, [reply]() {
+        reply->setProperty("gladllmTimedOut", true);
+        reply->abort();
+    });
+    if (idleTimeoutMs > 0)
+        timer->start(idleTimeoutMs);
+
+    const auto isSseReply = [](QNetworkReply *r) {
+        const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status < 200 || status >= 300)
+            return false;
+        const QString contentType = QString::fromLatin1(r->rawHeader("Content-Type")).trimmed();
+        return contentType.startsWith(QStringLiteral("text/event-stream"), Qt::CaseInsensitive);
+    };
+
+    const auto processSseLine = [](const std::shared_ptr<StreamState> &st, QByteArray line) {
+        if (line.endsWith('\r'))
+            line.chop(1);
+        if (line.isEmpty() || line.startsWith(':'))
+            return;
+        if (!line.startsWith("data:"))
+            return;
+        QByteArray payload = line.mid(5);
+        if (payload.startsWith(' '))
+            payload.remove(0, 1);
+        if (payload == "[DONE]") {
+            st->doneSeen = true;
+            return;
+        }
+        appendStreamExcerpt(st->excerpt, payload);
+        if (st->onData)
+            st->onData(payload);
+    };
+
+    const auto drainCompleteSseLines = [processSseLine](const std::shared_ptr<StreamState> &st) {
+        // Re-check finished on every iteration: onData may call client.abort()
+        // synchronously while additional lines sit in lineBuffer.
+        while (!st->finished && !st->doneSeen) {
+            const qsizetype nl = st->lineBuffer.indexOf('\n');
+            if (nl < 0)
+                break;
+            QByteArray line = st->lineBuffer.left(nl);
+            st->lineBuffer.remove(0, nl + 1);
+            processSseLine(st, std::move(line));
+        }
+    };
+
+    QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [reply, state](qint64 received, qint64) {
+        if (state->finished)
+            return;
+        if (received > kMaxResponseBytes || state->totalBytes > kMaxResponseBytes) {
+            reply->setProperty("gladllmTooLarge", true);
+            reply->abort();
+        }
+    });
+
+    QObject::connect(reply, &QNetworkReply::readyRead, reply, [reply, timer, idleTimeoutMs, state, isSseReply, drainCompleteSseLines]() {
+        if (state->finished || !reply->isOpen())
+            return;
+        const QByteArray chunk = reply->readAll();
+        if (chunk.isEmpty())
+            return;
+        state->totalBytes += chunk.size();
+        if (state->totalBytes > kMaxResponseBytes) {
+            reply->setProperty("gladllmTooLarge", true);
+            reply->abort();
+            return;
+        }
+        if (idleTimeoutMs > 0)
+            timer->start(idleTimeoutMs);
+        if (isSseReply(reply)) {
+            state->lineBuffer.append(chunk);
+            drainCompleteSseLines(state);
+        } else {
+            state->errorBody.append(chunk);
+        }
+    });
+
+    QObject::connect(reply, &QNetworkReply::finished, reply, [this, reply, timer, promise, idleTimeoutMs, trace, url, state, isSseReply, drainCompleteSseLines, processSseLine]() mutable {
+        if (state->finished)
+            return;
+        timer->stop();
+        if (m_currentReply == reply)
+            m_currentReply.clear();
+
+        const QByteArray remaining = reply->isOpen() ? reply->readAll() : QByteArray();
+        state->totalBytes += remaining.size();
+        if (state->totalBytes > kMaxResponseBytes)
+            reply->setProperty("gladllmTooLarge", true);
+
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool sse = isSseReply(reply);
+        const bool tooLarge = reply->property("gladllmTooLarge").toBool();
+
+        if (!tooLarge) {
+            if (sse && reply->error() == QNetworkReply::NoError) {
+                if (!remaining.isEmpty()) {
+                    state->lineBuffer.append(remaining);
+                    drainCompleteSseLines(state);
+                }
+                if (!state->finished && !state->doneSeen && !state->lineBuffer.isEmpty()) {
+                    QByteArray tail = std::move(state->lineBuffer);
+                    state->lineBuffer.clear();
+                    processSseLine(state, std::move(tail));
+                }
+                if (state->finished)
+                    return;
+            } else if (!sse && !remaining.isEmpty() && state->errorBody.size() <= kMaxResponseBytes) {
+                state->errorBody.append(remaining);
+            }
+        }
+
+        state->finished = true;
+
+        HttpResponse response;
+        trace->status = status;
+        trace->responseBytes = int(std::min<qint64>(state->totalBytes, std::numeric_limits<int>::max()));
+        trace->durationMs = trace->at.msecsTo(QDateTime::currentDateTime());
+
+        if (status >= 300 && status < 400) {
+            response.error = QCoreApplication::translate("LlamaClient", "The server returned a redirect — the endpoint must not redirect requests");
+            trace->error = response.error;
+        } else if (tooLarge) {
+            response.error = QCoreApplication::translate("LlamaClient", "The server response exceeded the reasonable size (%1 MB)").arg(kMaxResponseBytes / (1024 * 1024));
+            trace->error = response.error;
+        } else if (reply->error() != QNetworkReply::NoError) {
+            QString error;
+            if (reply->error() == QNetworkReply::OperationCanceledError && reply->property("gladllmTimedOut").toBool()) {
+                error = QCoreApplication::translate("LlamaClient", "Request timed out after %1 ms").arg(idleTimeoutMs);
+            } else if (status == 401) {
+                error = QCoreApplication::translate("LlamaClient", "The server refused the request (HTTP 401): the API key was not sent, or it was not accepted.");
+            } else {
+                error = reply->errorString();
+                if (!url.userInfo().isEmpty())
+                    error.replace(url.toString(), displayUrl(url));
+            }
+            if (!sse) {
+                const QString serverError = extractServerError(state->errorBody);
+                if (!serverError.isEmpty())
+                    error += QStringLiteral("\nServer: ") + serverError;
+            }
+            response.error = error;
+            trace->error = error.section(QLatin1Char('\n'), 0, 0);
+        } else if (!sse) {
+            QString error = QCoreApplication::translate("LlamaClient", "Expected text/event-stream response from %1").arg(displayUrl(url));
+            const QString serverError = extractServerError(state->errorBody);
+            if (!serverError.isEmpty())
+                error += QStringLiteral("\nServer: ") + serverError;
+            response.error = error;
+            trace->error = error.section(QLatin1Char('\n'), 0, 0);
+        } else {
+            response.success = true;
+        }
+
+        trace->excerpt = sse ? state->excerpt : RequestJournal::excerptOf(state->errorBody);
+        RequestJournal::instance().record(*trace);
+        promise->addResult(std::move(response));
+        promise->finish();
+        reply->deleteLater();
+    });
+}
+
 void LlamaClient::abort()
 {
     if (m_currentReply)
         m_currentReply->abort();
     if (m_connectSocket) {
+        for (QTimer *timer : m_connectSocket->findChildren<QTimer *>())
+            timer->stop();
         m_connectSocket->disconnect();
         m_connectSocket->deleteLater();
     }

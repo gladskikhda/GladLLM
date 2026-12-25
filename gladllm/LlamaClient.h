@@ -1,5 +1,8 @@
 #pragma once
 
+#include <functional>
+#include <memory>
+
 #include <QByteArray>
 #include <QFuture>
 #include <QNetworkAccessManager>
@@ -21,6 +24,8 @@ struct HttpResponse {
     QString error;
 };
 
+using StreamChunkCallback = std::function<void(const QByteArray &dataPayload)>;
+
 class LlamaClient
 {
     Q_DISABLE_COPY_MOVE(LlamaClient)
@@ -39,6 +44,12 @@ public:
     // The key never reaches the trace.
     QFuture<HttpResponse> postJson(const QUrl &url, const QByteArray &body, const QString &apiKey, const QString &modelId, int connectionTimeoutMs, int responseTimeoutMs);
 
+    // Streams an SSE response (`Accept: text/event-stream`), invoking onData
+    // for each `data:` payload until `data: [DONE]` or connection close.
+    // idleTimeoutMs resets on every received chunk, including SSE comments.
+    QFuture<HttpResponse>
+    postJsonStream(const QUrl &url, const QByteArray &body, const QString &apiKey, const QString &modelId, int connectionTimeoutMs, int idleTimeoutMs, StreamChunkCallback onData);
+
     void abort();
 
 private:
@@ -48,6 +59,14 @@ private:
                    const QString &apiKey,
                    int responseTimeoutMs,
                    const std::shared_ptr<RequestJournal::Record> &trace);
+
+    void startPostStream(const std::shared_ptr<QPromise<HttpResponse>> &promise,
+                         const QUrl &url,
+                         const QByteArray &body,
+                         const QString &apiKey,
+                         int idleTimeoutMs,
+                         const std::shared_ptr<RequestJournal::Record> &trace,
+                         StreamChunkCallback onData);
 
     static QString extractServerError(const QByteArray &responseData);
 

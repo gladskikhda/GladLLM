@@ -1,12 +1,17 @@
 #include <QElapsedTimer>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QList>
 #include <QProcess>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTimer>
 #include <QtTest>
 
 #include <algorithm>
+#include <functional>
 
 #include "gladllm/LlamaClient.h"
 #include "gladllm/RequestJournal.h"
@@ -77,6 +82,53 @@ private:
         socket->flush();
     }
 
+    QTcpServer m_server;
+    QHash<QTcpSocket *, QByteArray> m_buffers;
+};
+
+class SseTestServer : public QObject
+{
+public:
+    using Handler = std::function<void(QTcpSocket *socket, const QByteArray &request)>;
+    Handler onRequest;
+    QByteArray lastRequest;
+
+    bool start()
+    {
+        connect(&m_server, &QTcpServer::newConnection, this, [this]() {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) {
+                socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+                m_buffers.insert(socket, QByteArray());
+                connect(socket, &QTcpSocket::readyRead, this, [this, socket]() {
+                    if (!m_buffers.contains(socket))
+                        return;
+                    QByteArray &buf = m_buffers[socket];
+                    buf.append(socket->readAll());
+                    const int headerEnd = buf.indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    int contentLength = 0;
+                    const QList<QByteArray> lines = buf.left(headerEnd).split('\n');
+                    for (const QByteArray &line : lines) {
+                        if (line.left(15).compare("Content-Length:", Qt::CaseInsensitive) == 0)
+                            contentLength = line.mid(15).trimmed().toInt();
+                    }
+                    if (buf.size() < headerEnd + 4 + contentLength)
+                        return;
+                    const QByteArray req = m_buffers.take(socket);
+                    lastRequest = req;
+                    if (onRequest)
+                        onRequest(socket, req);
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+            }
+        });
+        return m_server.listen(QHostAddress::LocalHost, 0);
+    }
+
+    quint16 port() const { return m_server.serverPort(); }
+
+private:
     QTcpServer m_server;
     QHash<QTcpSocket *, QByteArray> m_buffers;
 };
@@ -237,10 +289,337 @@ private slots:
         QVERIFY2(response.error.contains(QStringLiteral("API key required")), qPrintable(response.error));
     }
 
+    void streamReceivesAllChunksAndDone()
+    {
+        SseTestServer server;
+        server.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            socket->write("HTTP/1.1 200 OK\r\n"
+                          "Content-Type: text/event-stream; charset=utf-8\r\n"
+                          "Cache-Control: no-cache\r\n"
+                          "Connection: close\r\n\r\n"
+                          ": stream opened\r\n\r\n"
+                          "data: {\"delta\":\"Hello\"}\r\n\r\n"
+                          "data:{\"delta\":\" \"}\n\n"
+                          "data: {\"delta\":\"world\"}\r\n\r\n"
+                          "data: [DONE]\r\n\r\n");
+            socket->flush();
+            socket->disconnectFromHost();
+        };
+        QVERIFY(server.start());
+        RequestJournal::instance().clear();
+
+        QList<QByteArray> chunks;
+        LlamaClient client;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> future = client.postJsonStream(
+            url, QByteArrayLiteral("{\"stream\":true}"), QStringLiteral("stream-secret"), QStringLiteral("m-stream"), 5000, 5000, [&chunks](const QByteArray &payload) { chunks.append(payload); });
+
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 10000);
+        const HttpResponse resp = future.result();
+        QVERIFY2(resp.success, qPrintable(resp.error));
+        QVERIFY(resp.error.isEmpty());
+        QCOMPARE(chunks.size(), 3);
+        QCOMPARE(chunks.at(0), QByteArrayLiteral("{\"delta\":\"Hello\"}"));
+        QCOMPARE(chunks.at(1), QByteArrayLiteral("{\"delta\":\" \"}"));
+        QCOMPARE(chunks.at(2), QByteArrayLiteral("{\"delta\":\"world\"}"));
+        QVERIFY(!chunks.contains(QByteArrayLiteral("[DONE]")));
+        QVERIFY(server.lastRequest.toLower().contains("accept: text/event-stream"));
+
+        QCOMPARE(RequestJournal::instance().count(), 1);
+        const QString trace = RequestJournal::instance().lines().join(QLatin1Char('\n'));
+        QVERIFY(trace.contains(QStringLiteral("HTTP 200")));
+        QVERIFY(!trace.contains(QStringLiteral("reply 0 B")));
+        QVERIFY(!trace.contains(QStringLiteral("error:")));
+        QVERIFY(!trace.contains(QStringLiteral("stream-secret")));
+    }
+
+    void streamSplitAcrossTcpChunks()
+    {
+        SseTestServer server;
+        server.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            // "Привет" in UTF-8: D0 9F D1 80 D0 B8 D0 B2 D0 B5 D1 82.
+            // Split mid-"data: " and mid-codepoint across 4 timed TCP writes.
+            socket->write("HTTP/1.1 200 OK\r\n"
+                          "Content-Type: text/event-stream\r\n"
+                          "Connection: close\r\n\r\n"
+                          "da");
+            socket->flush();
+
+            QTimer::singleShot(25, socket, [socket]() {
+                socket->write(QByteArray("ta: {\"delta\":\"\xD0", 15));
+                socket->flush();
+            });
+            QTimer::singleShot(50, socket, [socket]() {
+                socket->write(QByteArray("\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1", 10));
+                socket->flush();
+            });
+            QTimer::singleShot(75, socket, [socket]() {
+                socket->write(QByteArray("\x82\"}\r\n\r\ndata: [DONE]\r\n\r\n", 23));
+                socket->flush();
+                socket->disconnectFromHost();
+            });
+        };
+        QVERIFY(server.start());
+
+        QList<QByteArray> chunks;
+        LlamaClient client;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> future =
+            client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QString(), QStringLiteral("m"), 5000, 5000, [&chunks](const QByteArray &payload) { chunks.append(payload); });
+
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 10000);
+        QVERIFY2(future.result().success, qPrintable(future.result().error));
+        QCOMPARE(chunks.size(), 1);
+        const QByteArray expected = QByteArrayLiteral("{\"delta\":\"") + QStringLiteral(u"Привет").toUtf8() + QByteArrayLiteral("\"}");
+        QCOMPARE(chunks.first(), expected);
+        const QString decoded = QString::fromUtf8(chunks.first());
+        QVERIFY(!decoded.contains(QChar::ReplacementCharacter));
+        QVERIFY(decoded.contains(QStringLiteral(u"Привет")));
+    }
+
+    void streamIdleTimeoutResetsOnChunk()
+    {
+        SseTestServer okServer;
+        okServer.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            socket->write("HTTP/1.1 200 OK\r\n"
+                          "Content-Type: text/event-stream\r\n"
+                          "Connection: close\r\n\r\n");
+            socket->flush();
+
+            // Keep-alive SSE comment at 120 ms and 3 data chunks spaced 120 ms
+            // apart (total 480 ms > 250 ms idleTimeoutMs). If either comments
+            // or data chunks failed to reset the idle timer, this would abort.
+            QTimer::singleShot(120, socket, [socket]() {
+                socket->write(": keep-alive\n\n");
+                socket->flush();
+            });
+            QTimer::singleShot(240, socket, [socket]() {
+                socket->write("data: {\"n\":1}\n\n");
+                socket->flush();
+            });
+            QTimer::singleShot(360, socket, [socket]() {
+                socket->write("data: {\"n\":2}\n\n");
+                socket->flush();
+            });
+            QTimer::singleShot(480, socket, [socket]() {
+                socket->write("data: {\"n\":3}\n\ndata: [DONE]\n\n");
+                socket->flush();
+                socket->disconnectFromHost();
+            });
+        };
+        QVERIFY(okServer.start());
+
+        QList<QByteArray> chunks;
+        LlamaClient client;
+        const QUrl okUrl = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(okServer.port()));
+        QFuture<HttpResponse> okFuture = client.postJsonStream(okUrl, QByteArrayLiteral("{}"), QString(), QString(), 5000, 250, [&chunks](const QByteArray &payload) { chunks.append(payload); });
+        QTRY_VERIFY_WITH_TIMEOUT(okFuture.isFinished(), 10000);
+        QVERIFY2(okFuture.result().success, qPrintable(okFuture.result().error));
+        QCOMPARE(chunks.size(), 3);
+
+        SseTestServer stallServer;
+        stallServer.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            socket->write("HTTP/1.1 200 OK\r\n"
+                          "Content-Type: text/event-stream\r\n"
+                          "Connection: close\r\n\r\n"
+                          "data: {\"n\":1}\n\n");
+            socket->flush();
+            QTimer::singleShot(350, socket, [socket]() {
+                socket->write("data: {\"n\":2}\n\ndata: [DONE]\n\n");
+                socket->flush();
+                socket->disconnectFromHost();
+            });
+        };
+        QVERIFY(stallServer.start());
+
+        const QUrl stallUrl = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(stallServer.port()));
+        QFuture<HttpResponse> stallFuture = client.postJsonStream(stallUrl, QByteArrayLiteral("{}"), QString(), QString(), 5000, 150, [](const QByteArray &) {});
+        QTRY_VERIFY_WITH_TIMEOUT(stallFuture.isFinished(), 10000);
+        const HttpResponse stallResp = stallFuture.result();
+        QVERIFY(!stallResp.success);
+        QVERIFY2(stallResp.error.contains(QStringLiteral("timed out")), qPrintable(stallResp.error));
+    }
+
+    void streamNon2xxJsonError()
+    {
+        SseTestServer server;
+        server.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            const QByteArray body = QByteArrayLiteral("{\"error\":{\"message\":\"bad model\"}}");
+            socket->write("HTTP/1.1 400 Bad Request\r\n"
+                          "Content-Type: application/json\r\n"
+                          "Content-Length: " +
+                          QByteArray::number(body.size()) +
+                          "\r\n"
+                          "Connection: close\r\n\r\n" +
+                          body);
+            socket->flush();
+            socket->disconnectFromHost();
+        };
+        QVERIFY(server.start());
+
+        bool callbackInvoked = false;
+        LlamaClient client;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> future =
+            client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QString(), QStringLiteral("bad"), 5000, 5000, [&callbackInvoked](const QByteArray &) { callbackInvoked = true; });
+
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 10000);
+        const HttpResponse resp = future.result();
+        QVERIFY(!resp.success);
+        QVERIFY(!callbackInvoked);
+        QVERIFY2(resp.error.contains(QStringLiteral("bad model")), qPrintable(resp.error));
+    }
+
+    void streamAbortCancelsActiveReply()
+    {
+        SseTestServer server;
+        server.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            socket->write("HTTP/1.1 200 OK\r\n"
+                          "Content-Type: text/event-stream\r\n"
+                          "Connection: close\r\n\r\n"
+                          "data: {\"n\":1}\n\n");
+            socket->flush();
+            QTimer::singleShot(300, socket, [socket]() {
+                socket->write("data: {\"n\":2}\n\ndata: [DONE]\n\n");
+                socket->flush();
+                socket->disconnectFromHost();
+            });
+        };
+        QVERIFY(server.start());
+
+        QList<QByteArray> chunks;
+        QElapsedTimer abortTimer;
+        LlamaClient client;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> future =
+            client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QString(), QStringLiteral("m"), 5000, 5000, [&chunks, &client, &abortTimer](const QByteArray &payload) {
+                chunks.append(payload);
+                if (chunks.size() == 1) {
+                    abortTimer.start();
+                    client.abort();
+                }
+            });
+
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 5000);
+        QVERIFY(abortTimer.isValid());
+        QVERIFY2(abortTimer.elapsed() < 500, qPrintable(QString::number(abortTimer.elapsed())));
+        QVERIFY(!future.result().success);
+        QTest::qWait(350);
+        QCOMPARE(chunks.size(), 1);
+    }
+
+    void streamAbortFinishesConnectPhase()
+    {
+        LlamaClient client;
+        const QUrl url(QStringLiteral("http://%1:%2/v1/chat/completions").arg(kBlackHoleHost).arg(kBlackHolePort));
+        bool callbackInvoked = false;
+        QFuture<HttpResponse> future =
+            client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QString(), QString(), 8000, 8000, [&callbackInvoked](const QByteArray &) { callbackInvoked = true; });
+        if (future.isFinished())
+            QSKIP("the connect finished immediately — nothing to abort mid-flight");
+
+        client.abort();
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 8000);
+        QVERIFY(!future.result().success);
+        QVERIFY(!callbackInvoked);
+        QCOMPARE(future.result().error, QStringLiteral("Operation canceled"));
+    }
+
+    void streamNonSse200FallsBackToError()
+    {
+        SseTestServer server;
+        server.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            const QByteArray body = QByteArrayLiteral("{\"error\":{\"message\":\"streaming disabled\"}}");
+            socket->write("HTTP/1.1 200 OK\r\n"
+                          "Content-Type: application/json\r\n"
+                          "Content-Length: " +
+                          QByteArray::number(body.size()) +
+                          "\r\n"
+                          "Connection: close\r\n\r\n" +
+                          body);
+            socket->flush();
+            socket->disconnectFromHost();
+        };
+        QVERIFY(server.start());
+
+        bool callbackInvoked = false;
+        LlamaClient client;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> future =
+            client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QString(), QStringLiteral("m"), 5000, 5000, [&callbackInvoked](const QByteArray &) { callbackInvoked = true; });
+
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 10000);
+        const HttpResponse resp = future.result();
+        QVERIFY(!resp.success);
+        QVERIFY(!callbackInvoked);
+        QVERIFY2(resp.error.contains(QStringLiteral("streaming disabled")), qPrintable(resp.error));
+    }
+
+    void streamHugeResponseIsCapped()
+    {
+        SseTestServer server;
+        server.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            socket->write("HTTP/1.1 200 OK\r\n"
+                          "Content-Type: text/event-stream\r\n"
+                          "Connection: close\r\n\r\n");
+            const QByteArray chunk = QByteArrayLiteral("data: ") + QByteArray(1024 * 1024, 'a') + QByteArrayLiteral("\n\n");
+            auto sent = std::make_shared<int>(0);
+            const auto pump = [socket, chunk, sent]() {
+                while (*sent < 68 && socket->state() == QAbstractSocket::ConnectedState && socket->bytesToWrite() < 4 * 1024 * 1024) {
+                    socket->write(chunk);
+                    ++(*sent);
+                }
+                if (*sent >= 68 && socket->state() == QAbstractSocket::ConnectedState)
+                    socket->disconnectFromHost();
+            };
+            QObject::connect(socket, &QTcpSocket::bytesWritten, socket, [pump](qint64) { pump(); });
+            pump();
+        };
+        QVERIFY(server.start());
+
+        LlamaClient client;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> future = client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QString(), QString(), 5000, 30000, [](const QByteArray &) {});
+
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 30000);
+        QVERIFY(!future.result().success);
+        QVERIFY2(future.result().error.contains(QStringLiteral("64 MB")), qPrintable(future.result().error));
+    }
+
+    void mockServerStreamsChatAndCompletionRoutes()
+    {
+        QVERIFY2(startMock({}, {QStringLiteral("--stream-chunks"), QStringLiteral("3"), QStringLiteral("--stream-delay-ms"), QStringLiteral("10")}) != 0, "the mock did not report a listening port");
+
+        LlamaClient client;
+        QList<QByteArray> chatChunks;
+        const QUrl chatUrl(QStringLiteral("http://127.0.0.1:%1/v1/chat/completions").arg(m_mockPort));
+        QFuture<HttpResponse> chatFuture = client.postJsonStream(
+            chatUrl, QByteArrayLiteral("{\"stream\":true}"), QString(), QStringLiteral("m"), 5000, 5000, [&chatChunks](const QByteArray &payload) { chatChunks.append(payload); });
+        QTRY_VERIFY_WITH_TIMEOUT(chatFuture.isFinished(), 10000);
+        QVERIFY2(chatFuture.result().success, qPrintable(chatFuture.result().error));
+        QCOMPARE(chatChunks.size(), 3);
+        for (const QByteArray &c : chatChunks) {
+            const QJsonObject obj = QJsonDocument::fromJson(c).object();
+            QVERIFY(!obj.value(QStringLiteral("choices")).toArray().first().toObject().value(QStringLiteral("delta")).toObject().value(QStringLiteral("content")).toString().isEmpty());
+        }
+
+        QList<QByteArray> cmplChunks;
+        const QUrl cmplUrl(QStringLiteral("http://127.0.0.1:%1/v1/completions").arg(m_mockPort));
+        QFuture<HttpResponse> cmplFuture = client.postJsonStream(
+            cmplUrl, QByteArrayLiteral("{\"stream\":true}"), QString(), QStringLiteral("m"), 5000, 5000, [&cmplChunks](const QByteArray &payload) { cmplChunks.append(payload); });
+        QTRY_VERIFY_WITH_TIMEOUT(cmplFuture.isFinished(), 10000);
+        QVERIFY2(cmplFuture.result().success, qPrintable(cmplFuture.result().error));
+        QCOMPARE(cmplChunks.size(), 3);
+        for (const QByteArray &c : cmplChunks) {
+            const QJsonObject obj = QJsonDocument::fromJson(c).object();
+            QVERIFY(!obj.value(QStringLiteral("choices")).toArray().first().toObject().value(QStringLiteral("text")).toString().isEmpty());
+        }
+    }
+
 private:
     // Spawns the mock with extra KEY=VALUE environment entries and returns
     // the port it bound (0 on failure, with its stderr in m_mockStderr).
-    int startMock(const QStringList &extraEnv = {})
+    int startMock(const QStringList &extraEnv = {}, const QStringList &extraArgs = {})
     {
         m_mockStderr.clear();
         m_mockPort = 0;
@@ -250,7 +629,9 @@ private:
             environment.insert(entry.left(eq), entry.mid(eq + 1));
         }
         m_mock.setProcessEnvironment(environment);
-        m_mock.start(QString::fromUtf8(GLADLLM_MOCK_SERVER), {QStringLiteral("--port"), QStringLiteral("0")});
+        QStringList args{QStringLiteral("--port"), QStringLiteral("0")};
+        args += extraArgs;
+        m_mock.start(QString::fromUtf8(GLADLLM_MOCK_SERVER), args);
         if (!m_mock.waitForStarted())
             return 0;
         const QByteArray listening = QByteArrayLiteral("llama server listening on http://127.0.0.1:");

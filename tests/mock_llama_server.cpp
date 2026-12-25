@@ -18,6 +18,10 @@
 //   --samplers N        print N llama.cpp sampler dumps (the chain and the
 //                       whole sampling configuration — the per-request noise
 //                       the app filters)
+//   --stream-chunks N   emit N SSE chunks when "stream":true is requested
+//                       (default: 3, or GLADLLM_MOCK_STREAM_CHUNKS)
+//   --stream-delay-ms M delay M ms between SSE chunks (default: 0, or
+//                       GLADLLM_MOCK_STREAM_DELAY_MS)
 //
 // Environment:
 //   GLADLLM_MOCK_MARKER            append one "invoke" line per spawn
@@ -79,6 +83,12 @@ int main(int argc, char *argv[])
     int progressLines = 0;
     int warnLines = 0;
     int samplerDumps = 0;
+    int streamChunks = qEnvironmentVariableIntValue("GLADLLM_MOCK_STREAM_CHUNKS");
+    if (streamChunks <= 0)
+        streamChunks = 3;
+    int streamDelayMs = qEnvironmentVariableIntValue("GLADLLM_MOCK_STREAM_DELAY_MS");
+    if (streamDelayMs < 0)
+        streamDelayMs = 0;
 
     QStringList args = app.arguments().mid(1);
     for (int i = 0; i < args.size(); ++i) {
@@ -108,6 +118,10 @@ int main(int argc, char *argv[])
             warnLines = value().toInt();
         else if (a == QStringLiteral("--samplers"))
             samplerDumps = value().toInt();
+        else if (a == QStringLiteral("--stream-chunks"))
+            streamChunks = qMax(1, value().toInt());
+        else if (a == QStringLiteral("--stream-delay-ms"))
+            streamDelayMs = qMax(0, value().toInt());
     }
 
     // The probe runs `--version` / `--help`; keep them quick and truthful.
@@ -194,8 +208,64 @@ int main(int argc, char *argv[])
     // has arrived. TestServer in test_download_manager.cpp buffers the same way.
     QHash<QTcpSocket *, QByteArray> requestBuf;
 
-    // Routes a complete request once its header block is available.
+    const auto streamPiece = [](int index, int total) {
+        if (total <= 1)
+            return QStringLiteral("SELFTEST_OK");
+        if (index == 0)
+            return QStringLiteral("SELFTEST_");
+        if (index + 1 < total)
+            return QStringLiteral("%1_").arg(index);
+        return QStringLiteral("OK");
+    };
+
+    const auto sendSseEvents = [](QTcpSocket *s, const QList<QByteArray> &events, int delayMs) {
+        s->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        s->write("HTTP/1.1 200 OK\r\n"
+                 "Content-Type: text/event-stream\r\n"
+                 "Cache-Control: no-cache\r\n"
+                 "Connection: close\r\n\r\n");
+        if (delayMs <= 0) {
+            for (const QByteArray &ev : events)
+                s->write("data: " + ev + "\n\n");
+            s->write("data: [DONE]\n\n");
+            s->flush();
+            s->disconnectFromHost();
+            return;
+        }
+        if (events.size() == 1) {
+            s->flush();
+            const QByteArray only = events.first();
+            QTimer::singleShot(delayMs, s, [s, only]() {
+                if (s->state() != QAbstractSocket::ConnectedState)
+                    return;
+                s->write("data: " + only + "\n\ndata: [DONE]\n\n");
+                s->flush();
+                s->disconnectFromHost();
+            });
+            return;
+        }
+        s->write("data: " + events.first() + "\n\n");
+        s->flush();
+        for (int i = 1; i < events.size(); ++i) {
+            const QByteArray ev = events.at(i);
+            const bool isLast = (i + 1 == events.size());
+            QTimer::singleShot(i * delayMs, s, [s, ev, isLast]() {
+                if (s->state() != QAbstractSocket::ConnectedState)
+                    return;
+                s->write("data: " + ev + "\n\n");
+                if (isLast)
+                    s->write("data: [DONE]\n\n");
+                s->flush();
+                if (isLast)
+                    s->disconnectFromHost();
+            });
+        }
+    };
+
+    // Routes a complete request once its header block and body are available.
     const auto handleRequest = [&](QTcpSocket *s, const QByteArray &req) {
+        const int reqHeaderEnd = req.indexOf("\r\n\r\n");
+        const QByteArray reqBody = reqHeaderEnd >= 0 ? req.mid(reqHeaderEnd + 4) : QByteArray();
         if (authRequired) {
             QByteArray authorization;
             const QList<QByteArray> lines = req.split('\n');
@@ -301,10 +371,48 @@ int main(int argc, char *argv[])
                 s->flush();
                 return;
             }
+            const bool streamRequested = QJsonDocument::fromJson(reqBody).object().value(QStringLiteral("stream")).toBool(false);
+            if (streamRequested) {
+                QList<QByteArray> events;
+                events.reserve(streamChunks);
+                for (int i = 0; i < streamChunks; ++i) {
+                    const QByteArray payload = QJsonDocument(QJsonObject{{"id", "cmpl-self"},
+                                                                         {"object", "chat.completion.chunk"},
+                                                                         {"choices", QJsonArray{{QJsonObject{{"index", 0}, {"delta", QJsonObject{{"content", streamPiece(i, streamChunks)}}}}}}}})
+                                                   .toJson(QJsonDocument::Compact);
+                    events.append(payload);
+                }
+                sendSseEvents(s, events, streamDelayMs);
+                return;
+            }
             // Self-test endpoint: echo a fixed OCR-looking response.
             const QByteArray body = QJsonDocument(QJsonObject{{"id", "cmpl-self"},
                                                               {"object", "chat.completion"},
                                                               {"choices", QJsonArray{{QJsonObject{{"index", 0}, {"message", QJsonObject{{"role", "assistant"}, {"content", "SELFTEST_OK"}}}}}}}})
+                                        .toJson(QJsonDocument::Compact);
+            s->write("HTTP/1.1 200 OK\r\n"
+                     "Content-Type: application/json\r\n"
+                     "Content-Length: " +
+                     QByteArray::number(body.size()) +
+                     "\r\n"
+                     "Connection: close\r\n\r\n" +
+                     body);
+            s->flush();
+        } else if (req.contains("POST /v1/completions")) {
+            const bool streamRequested = QJsonDocument::fromJson(reqBody).object().value(QStringLiteral("stream")).toBool(false);
+            if (streamRequested) {
+                QList<QByteArray> events;
+                events.reserve(streamChunks);
+                for (int i = 0; i < streamChunks; ++i) {
+                    const QByteArray payload =
+                        QJsonDocument(QJsonObject{{"id", "cmpl-self"}, {"object", "text_completion"}, {"choices", QJsonArray{{QJsonObject{{"index", 0}, {"text", streamPiece(i, streamChunks)}}}}}})
+                            .toJson(QJsonDocument::Compact);
+                    events.append(payload);
+                }
+                sendSseEvents(s, events, streamDelayMs);
+                return;
+            }
+            const QByteArray body = QJsonDocument(QJsonObject{{"id", "cmpl-self"}, {"object", "text_completion"}, {"choices", QJsonArray{{QJsonObject{{"index", 0}, {"text", "SELFTEST_OK"}}}}}})
                                         .toJson(QJsonDocument::Compact);
             s->write("HTTP/1.1 200 OK\r\n"
                      "Content-Type: application/json\r\n"
@@ -322,15 +430,32 @@ int main(int argc, char *argv[])
 
     QObject::connect(&server, &QTcpServer::newConnection, [&]() {
         while (QTcpSocket *s = server.nextPendingConnection()) {
+            requestBuf.insert(s, QByteArray());
             QObject::connect(s, &QTcpSocket::readyRead, [&, s]() {
+                if (!requestBuf.contains(s))
+                    return;
                 QByteArray &buf = requestBuf[s];
                 buf += s->readAll();
-                if (!buf.contains("\r\n\r\n"))
+                const int headerEnd = buf.indexOf("\r\n\r\n");
+                if (headerEnd < 0)
                     return;  // request head not complete yet
-                handleRequest(s, buf);
-                requestBuf.remove(s);
+                int contentLength = 0;
+                const QList<QByteArray> lines = buf.left(headerEnd).split('\n');
+                for (const QByteArray &line : lines) {
+                    if (line.left(15).compare("Content-Length:", Qt::CaseInsensitive) == 0) {
+                        contentLength = line.mid(15).trimmed().toInt();
+                        break;
+                    }
+                }
+                if (buf.size() < headerEnd + 4 + contentLength)
+                    return;
+                const QByteArray fullReq = requestBuf.take(s);
+                handleRequest(s, fullReq);
             });
-            QObject::connect(s, &QTcpSocket::disconnected, s, &QTcpSocket::deleteLater);
+            QObject::connect(s, &QTcpSocket::disconnected, [&, s]() {
+                requestBuf.remove(s);
+                s->deleteLater();
+            });
         }
     });
 
