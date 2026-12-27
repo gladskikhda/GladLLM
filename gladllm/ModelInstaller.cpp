@@ -29,8 +29,12 @@ ModelInstaller::ModelInstaller(RuntimeSettings &settings, RuntimeController &run
 {
     for (const QString &task : m_tasks.taskIds())
         m_taskModels.insert(task, new ModelQuantModel(*this, settings, m_models, task, this));
-    connect(m_transaction, &ModelInstallTransaction::stateChanged, this, [this](int state) { setState(static_cast<State>(state)); });
+    connect(m_transaction, &ModelInstallTransaction::stateChanged, this, [this](int state) {
+        setState(static_cast<State>(state));
+        updateCanResume();
+    });
     connect(m_transaction, &ModelInstallTransaction::busyChanged, this, [this](bool busy) { setBusy(busy); });
+    connect(m_transaction, &ModelInstallTransaction::canResumeChanged, this, [this](bool) { updateCanResume(); });
     connect(m_transaction, &ModelInstallTransaction::progressChanged, this, [this](double progress) { setProgress(progress); });
     connect(m_transaction, &ModelInstallTransaction::statusMessageChanged, this, [this](const QString &message) { setStatusMessage(message); });
     connect(m_transaction, &ModelInstallTransaction::installedListReplaced, this, [this](const QList<ModelEntry> &installed) {
@@ -54,9 +58,14 @@ ModelInstaller::ModelInstaller(RuntimeSettings &settings, RuntimeController &run
             finishRunningInstall();
             startNextQueuedInstall();
         } else if (state == State::Error) {
+            m_pausedQueue.clear();
+            if (m_runningInstall)
+                m_pausedQueue.append(*m_runningInstall);
+            m_pausedQueue.append(m_taskQueue);
             m_runningInstall.reset();
             m_taskQueue.clear();
             setTaskQueueActive(false);
+            updateCanResume();
         }
     });
 
@@ -105,9 +114,24 @@ void ModelInstaller::setSecretProvider(const SecretProvider &provider)
     m_transaction->setSecretProvider(provider);
 }
 
+void ModelInstaller::setHubBaseUrl(const QUrl &baseUrl)
+{
+    m_transaction->setHubBaseUrl(baseUrl);
+}
+
+void ModelInstaller::setRetryDelaysMs(const QList<int> &delaysMs)
+{
+    m_transaction->setRetryDelaysMs(delaysMs);
+}
+
 void ModelInstaller::shutdown()
 {
+    m_runningInstall.reset();
+    m_taskQueue.clear();
+    m_pausedQueue.clear();
+    setTaskQueueActive(false);
     m_transaction->shutdown();
+    updateCanResume();
 }
 
 void ModelInstaller::setState(State next)
@@ -124,6 +148,15 @@ void ModelInstaller::setBusy(bool busy)
         return;
     m_busy = busy;
     emit busyChanged();
+}
+
+void ModelInstaller::updateCanResume()
+{
+    const bool next = m_state == State::Error && (m_transaction->canResume() || !m_pausedQueue.isEmpty());
+    if (m_canResume == next)
+        return;
+    m_canResume = next;
+    emit canResumeChanged();
 }
 
 void ModelInstaller::setProgress(double p)
@@ -346,6 +379,8 @@ void ModelInstaller::downloadQuant(const QString &key, const QString &quantId, c
 {
     if (m_busy)
         return;
+    m_pausedQueue.clear();
+    updateCanResume();
     const ModelQuantModel *model = quantModelFor(role);
     const QList<ModelPreset> &presets = presetsForRole(role);
     const int preset = model ? model->presetIndexFor(key, quantId) : -1;
@@ -523,12 +558,39 @@ void ModelInstaller::installPrepared()
     m_transaction->installPrepared();
 }
 
+void ModelInstaller::resumeInstall()
+{
+    if (m_busy || !m_canResume)
+        return;
+    if (!m_pausedQueue.isEmpty()) {
+        if (m_transaction->canResume()) {
+            m_runningInstall = m_pausedQueue.takeFirst();
+            m_taskQueue = std::move(m_pausedQueue);
+            m_pausedQueue.clear();
+            setTaskQueueActive(true);
+            updateCanResume();
+            m_transaction->resume();
+        } else {
+            m_taskQueue = std::move(m_pausedQueue);
+            m_pausedQueue.clear();
+            setTaskQueueActive(true);
+            updateCanResume();
+            startNextQueuedInstall();
+        }
+    } else if (m_transaction->canResume()) {
+        updateCanResume();
+        m_transaction->resume();
+    }
+}
+
 void ModelInstaller::cancelInstall()
 {
     m_runningInstall.reset();
     m_taskQueue.clear();
+    m_pausedQueue.clear();
     setTaskQueueActive(false);
     m_transaction->cancel();
+    updateCanResume();
 }
 
 QVariantList ModelInstaller::applyTaskChoices(const QVariantList &choices)
@@ -685,6 +747,8 @@ void ModelInstaller::queueTaskInstalls(const QVariantList &choices)
 {
     if (m_busy)
         return;
+    m_pausedQueue.clear();
+    updateCanResume();
     for (const QVariant &choiceVar : choices) {
         const QVariantMap choice = choiceVar.toMap();
         QStringList tasks;
@@ -697,6 +761,16 @@ void ModelInstaller::queueTaskInstalls(const QVariantList &choices)
         const QString quantId = choice.value(QStringLiteral("quantId")).toString();
         if (tasks.isEmpty() || key.isEmpty() || quantId.isEmpty())
             continue;
+        const ModelQuantModel *firstModel = quantModelFor(tasks.first());
+        if (firstModel && firstModel->entryIndexFor(key, quantId) >= 0) {
+            for (const QString &task : std::as_const(tasks)) {
+                const ModelQuantModel *taskModel = quantModelFor(task);
+                const int entry = taskModel ? taskModel->entryIndexFor(key, quantId) : -1;
+                if (entry >= 0)
+                    setActiveModel(entry, task);
+            }
+            continue;
+        }
         const auto queued = std::find_if(m_taskQueue.cbegin(), m_taskQueue.cend(), [&](const TaskInstall &item) { return item.key == key && item.quantId.compare(quantId, Qt::CaseInsensitive) == 0; });
         if (queued != m_taskQueue.cend()) {
             for (const QString &task : tasks)
@@ -716,9 +790,11 @@ void ModelInstaller::cancelTaskInstalls()
 {
     m_runningInstall.reset();
     m_taskQueue.clear();
+    m_pausedQueue.clear();
     setTaskQueueActive(false);
-    if (m_transaction->busy())
+    if (m_transaction->busy() || m_transaction->canResume() || m_state == State::Error)
         m_transaction->cancel();
+    updateCanResume();
 }
 
 void ModelInstaller::setTaskQueueActive(bool active)

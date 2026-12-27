@@ -31,6 +31,7 @@ class ModelInstaller : public QObject
 
     Q_PROPERTY(int state READ stateInt NOTIFY stateChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool canResume READ canResume NOTIFY canResumeChanged)
     Q_PROPERTY(double progress READ progress NOTIFY progressChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
     // The sequential queue of the task window (stage 6): active from
@@ -62,12 +63,15 @@ public:
     ~ModelInstaller() override;
 
     void setSecretProvider(const SecretProvider &provider);
+    void setHubBaseUrl(const QUrl &baseUrl);
+    void setRetryDelaysMs(const QList<int> &delaysMs);
     void shutdown();
 
     void retranslate();
 
     int stateInt() const { return static_cast<int>(m_state); }
     bool busy() const { return m_busy; }
+    bool canResume() const { return m_canResume; }
     double progress() const { return m_progress; }
     QString statusMessage() const { return m_statusMessage; }
     int installedCount() const { return m_installed.size(); }
@@ -120,6 +124,7 @@ public:
     QString removalBlockerFor(const ModelEntry &entry) const;
 
     Q_INVOKABLE void installPrepared();
+    Q_INVOKABLE void resumeInstall();
 
     Q_INVOKABLE void cancelInstall();
 
@@ -145,6 +150,7 @@ public:
 private:
     void setState(State next);
     void setBusy(bool busy);
+    void updateCanResume();
     void setProgress(double p);
     void setStatusMessage(const QString &msg);
     void setTaskQueueActive(bool active);
@@ -179,6 +185,7 @@ private:
 
     State m_state = State::Idle;
     bool m_busy = false;
+    bool m_canResume = false;
     double m_progress = 0.0;
     QString m_statusMessage;
 
@@ -191,12 +198,14 @@ private:
     ModelQuantModel *m_allModels = nullptr;
     QHash<QString, ModelQuantModel *> m_taskModels;
     QList<TaskInstall> m_taskQueue;
+    QList<TaskInstall> m_pausedQueue;
     std::optional<TaskInstall> m_runningInstall;
     bool m_taskQueueActive = false;
 
 signals:
     void stateChanged();
     void busyChanged();
+    void canResumeChanged();
     void progressChanged();
     void statusMessageChanged();
     void installedChanged();

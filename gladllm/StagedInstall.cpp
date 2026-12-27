@@ -15,7 +15,7 @@ StagedInstall::StagedInstall(const QString &stagingPath, const QString &finalDir
 
 StagedInstall::~StagedInstall()
 {
-    if (!m_committed)
+    if (!m_committed && !m_keepOnDestruct)
         discard();
 }
 

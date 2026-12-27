@@ -52,7 +52,7 @@ public:
 
     static QString encodePath(const QString &path);
 
-    static QUrl resolveUrl(const QString &repo, const QString &commitSha, const QString &path);
+    static QUrl resolveUrl(const QString &repo, const QString &commitSha, const QString &path, const QUrl &baseUrl = QUrl());
 
     static QString fetchHeadSha(QNetworkAccessManager *nam, const QString &repo, QString &error, const QByteArray &authorization = {}, int timeoutMs = kRequestTimeoutMs, const QUrl &baseUrl = QUrl());
 

@@ -18,6 +18,7 @@ public:
     const QString &stagingPath() const { return m_stagingPath; }
 
     void setFinalPath(const QString &finalDir) { m_finalPath = finalDir; }
+    void setKeepOnDestruct(bool keep) { m_keepOnDestruct = keep; }
 
     bool commit(QString *error = nullptr);
 
@@ -29,6 +30,7 @@ private:
     QString m_finalPath;
     QString m_error;
     bool m_committed = false;
+    bool m_keepOnDestruct = false;
 };
 
 }  // namespace gladllm

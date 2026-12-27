@@ -16,6 +16,7 @@
 #include "gladllm/DownloadGroup.h"
 #include "gladllm/DownloadManager.h"
 #include "gladllm/DownloadTask.h"
+#include "gladllm/FileDigest.h"
 #include "gladllm/HostInfo.h"
 #include "gladllm/InstallTransaction.h"
 #include "gladllm/ReleaseCatalog.h"
@@ -128,14 +129,21 @@ RuntimeInstaller::RuntimeInstaller(RuntimeSettings &settings, InstalledState &st
 
 RuntimeInstaller::~RuntimeInstaller()
 {
-    if (m_downloads)
-        m_downloads->cancelAll(true);
+    shutdown();
 }
 
 void RuntimeInstaller::shutdown()
 {
     if (m_downloads)
         m_downloads->cancelAll(true);
+    const QDir runtimeDir(m_installState.paths().runtimeDir());
+    const QFileInfoList partials = runtimeDir.entryInfoList({QStringLiteral("*.part"), QStringLiteral("*.part.meta")}, QDir::Files);
+    for (const QFileInfo &fi : partials)
+        QFile::remove(fi.absoluteFilePath());
+    if (!m_pendingMain.fileName.isEmpty())
+        QFile::remove(runtimeDir.filePath(m_pendingMain.fileName));
+    if (m_pendingHasCudart && !m_pendingCudart.fileName.isEmpty())
+        QFile::remove(runtimeDir.filePath(m_pendingCudart.fileName));
     releaseInstallLock();
 }
 
@@ -517,14 +525,33 @@ void RuntimeInstaller::beginDownloads()
 
     m_group->begin();
 
-    m_group->enqueue(DownloadTask::Request{QUrl(m_pendingMain.downloadUrl), targetDir, m_pendingMain.fileName, m_pendingMain.sha256, QString(), true});
+    auto enqueueOrReuse = [this, &targetDir](const ReleaseAsset &asset) -> bool {
+        const QString archivePath = QDir(targetDir).filePath(asset.fileName);
+        const QFileInfo fi(archivePath);
+        if (fi.exists()) {
+            bool ok = false;
+            const QByteArray digest = fi.size() > 0 && !asset.sha256.isEmpty() ? sha256File(archivePath, &ok) : QByteArray();
+            if (ok && QString::fromLatin1(digest) == asset.sha256.toLower()) {
+                m_group->addCompletedBytes(fi.size());
+                return false;
+            }
+            QFile::remove(archivePath);
+        }
+        m_group->enqueue(DownloadTask::Request{QUrl(asset.downloadUrl), targetDir, asset.fileName, asset.sha256, QString(), true});
+        return true;
+    };
 
+    int enqueued = 0;
+    if (enqueueOrReuse(m_pendingMain))
+        ++enqueued;
     if (m_state != State::Downloading)
         return;
 
-    if (m_pendingHasCudart) {
-        m_group->enqueue(DownloadTask::Request{QUrl(m_pendingCudart.downloadUrl), targetDir, m_pendingCudart.fileName, m_pendingCudart.sha256, QString(), true});
-    }
+    if (m_pendingHasCudart && enqueueOrReuse(m_pendingCudart))
+        ++enqueued;
+
+    if (enqueued == 0 && m_state == State::Downloading)
+        QMetaObject::invokeMethod(this, [this]() { maybeFinishDownloads(); }, Qt::QueuedConnection);
 }
 
 void RuntimeInstaller::maybeFinishDownloads()

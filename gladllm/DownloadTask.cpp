@@ -30,6 +30,8 @@ namespace gladllm {
 
 namespace {
 
+constexpr int kMaxProgressRetries = 20;
+
 bool flushToDisk(QFile &file)
 {
 #ifdef Q_OS_WIN
@@ -135,10 +137,20 @@ DownloadTask::DownloadTask(const Request &request, QNetworkAccessManager *nam, Q
 {
     m_retryTimer.setSingleShot(true);
     connect(&m_retryTimer, &QTimer::timeout, this, [this]() { beginAttempt(); });
+
+    const QFileInfo partInfo(m_partPath);
+    if (partInfo.exists() && partInfo.size() > 0) {
+        readMeta();
+        if (m_resumeExpectedTotal > 0 && partInfo.size() <= m_resumeExpectedTotal && canResume()) {
+            m_receivedBytes = partInfo.size();
+            m_totalBytes = m_resumeExpectedTotal;
+        }
+    }
 }
 
 DownloadTask::~DownloadTask()
 {
+    closeFile();
     if (!m_reply)
         return;
     m_reply->disconnect(this);
@@ -174,6 +186,8 @@ void DownloadTask::start()
         return;
 
     m_retryAttempt = 0;
+    m_totalRetries = 0;
+    m_highWaterBytes = 0;
     m_retryTimer.stop();
     beginAttempt();
 }
@@ -199,10 +213,30 @@ void DownloadTask::beginAttempt()
     if (partInfo.exists() && partInfo.size() > 0) {
         m_resumeBytes = partInfo.size();
         readMeta();
+        if (m_resumeExpectedTotal > 0 && m_resumeBytes > m_resumeExpectedTotal) {
+            QFile::remove(m_partPath);
+            QFile::remove(m_metaPath);
+            m_resumeBytes = 0;
+            m_resumeEtag.clear();
+            m_resumeLastModified.clear();
+            m_resumeExpectedTotal = -1;
+        }
     }
 
-    m_resumeRequested = m_resumeBytes > 0 && hasResumeValidator();
+    m_resumeRequested = m_resumeBytes > 0 && canResume();
     m_ifRangeValue = m_resumeRequested ? ifRangeValue() : QString();
+
+    if (m_resumeRequested && m_resumeExpectedTotal > 0 && m_resumeBytes == m_resumeExpectedTotal) {
+        m_hash.reset();
+        m_receivedBytes = m_resumeBytes;
+        m_totalBytes = m_resumeExpectedTotal;
+        m_highWaterBytes = (std::max)(m_highWaterBytes, m_receivedBytes);
+        m_attemptStartHighWater = m_highWaterBytes;
+        m_hashFileOnDisk = true;
+        setState(State::Verifying);
+        verifySha256();
+        return;
+    }
 
     if (m_resumeExpectedTotal > 0 && m_resumeExpectedTotal > m_resumeBytes) {
         const qint64 remaining = m_resumeExpectedTotal - m_resumeBytes;
@@ -220,6 +254,8 @@ void DownloadTask::beginAttempt()
     } else {
         m_receivedBytes = 0;
     }
+    m_highWaterBytes = (std::max)(m_highWaterBytes, m_receivedBytes);
+    m_attemptStartHighWater = m_highWaterBytes;
     m_totalBytes = m_resumeRequested ? m_resumeExpectedTotal : -1;
     m_speedBps = 0;
     m_etaSec = 0;
@@ -250,11 +286,10 @@ void DownloadTask::issueRequest()
     HttpClient::Options httpOptions;
     httpOptions.timeoutMs = 30000;
     httpOptions.authorization = m_authorization.toUtf8();
-    if (m_resumeRequested && m_receivedBytes > 0 && !m_ifRangeValue.isEmpty()) {
-        httpOptions.headers = {
-            {"Range", QStringLiteral("bytes=%1-").arg(m_receivedBytes).toUtf8()},
-            {"If-Range", m_ifRangeValue.toUtf8()},
-        };
+    if (m_resumeRequested && m_receivedBytes > 0) {
+        httpOptions.headers.insert("Range", QStringLiteral("bytes=%1-").arg(m_receivedBytes).toUtf8());
+        if (!m_ifRangeValue.isEmpty())
+            httpOptions.headers.insert("If-Range", m_ifRangeValue.toUtf8());
     }
     m_fileOpen = false;
     m_reply = m_nam->get(HttpClient::makeRequest(m_effectiveUrl, httpOptions));
@@ -263,9 +298,13 @@ void DownloadTask::issueRequest()
     connect(m_reply, &QNetworkReply::finished, this, [this, reply = m_reply]() { onFinished(reply); });
 }
 
-bool DownloadTask::hasResumeValidator() const
+bool DownloadTask::canResume() const
 {
-    return !m_resumeEtag.isEmpty() || !m_resumeLastModified.isEmpty();
+    if (!ifRangeValue().isEmpty())
+        return true;
+    // Without a strong HTTP validator, resume is still safe when a pinned
+    // digest will verify the whole .part on disk before committing.
+    return !m_request.sha256.trimmed().isEmpty() && m_resumeExpectedTotal > 0;
 }
 
 QString DownloadTask::ifRangeValue() const
@@ -309,9 +348,14 @@ void DownloadTask::onMetadata(QNetworkReply *reply)
             reply->abort();
             return;
         }
-        m_resumeEtag = etag;
-        m_resumeLastModified = lastModified;
+        if (!etag.isEmpty())
+            m_resumeEtag = etag;
+        if (!lastModified.isEmpty())
+            m_resumeLastModified = lastModified;
         openForAppend();
+    } else if (status == 416 && m_resumeRequested) {
+        restartFresh(reply);
+        return;
     } else if (status == 200) {
         bool lengthKnown = false;
         const qint64 contentLength = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong(&lengthKnown);
@@ -403,6 +447,8 @@ void DownloadTask::onData(QNetworkReply *reply)
     }
     m_hash.addData(chunk);
     m_receivedBytes += chunk.size();
+    if (m_receivedBytes > m_highWaterBytes)
+        m_highWaterBytes = m_receivedBytes;
     updateProgress();
 }
 
@@ -466,9 +512,13 @@ void DownloadTask::onFinished(QNetworkReply *reply)
     if (reply->error() != QNetworkReply::NoError) {
         closeFile();  // flush; keep .part/.meta for a later resume
         m_error = reply->errorString();
-        if (isRetryableFailure(reply) && m_retryAttempt < m_retryDelaysMs.size()) {
-            scheduleRetry();
-            return;
+        if (isRetryableFailure(reply)) {
+            if (m_retryAttempt > 0 && m_highWaterBytes > m_attemptStartHighWater && m_totalRetries < kMaxProgressRetries)
+                m_retryAttempt = 0;
+            if (m_retryAttempt < m_retryDelaysMs.size() && m_totalRetries < kMaxProgressRetries) {
+                scheduleRetry();
+                return;
+            }
         }
         setState(State::Failed);
         emit downloadFinished(false);
@@ -518,12 +568,13 @@ void DownloadTask::handleRedirect(const QUrl &target)
 bool DownloadTask::isRetryableFailure(QNetworkReply *reply) const
 {
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    return status == 0 || status == 200 || status >= 500;
+    return status == 0 || status == 200 || status == 206 || status >= 500;
 }
 
 void DownloadTask::scheduleRetry()
 {
     ++m_retryAttempt;
+    ++m_totalRetries;
     m_retryTimer.start(m_retryDelaysMs.at(m_retryAttempt - 1));
 }
 
@@ -654,13 +705,14 @@ void DownloadTask::cancel(bool deletePartial)
     m_cancelRequested = true;
     m_cancelDeletePartial = deletePartial;
     m_retryTimer.stop();
+    closeFile();
+    if (m_cancelDeletePartial) {
+        QFile::remove(m_partPath);
+        QFile::remove(m_metaPath);
+    }
     if (m_reply) {
         m_reply->abort();
     } else {
-        if (m_cancelDeletePartial) {
-            QFile::remove(m_partPath);
-            QFile::remove(m_metaPath);
-        }
         setState(State::Canceled);
         emit downloadFinished(false);
     }

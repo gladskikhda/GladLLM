@@ -1,4 +1,11 @@
+#include <QCryptographicHash>
 #include <QFile>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -7,8 +14,10 @@
 #include "gladllm/KnownModels.h"
 #include "gladllm/ModelCatalog.h"
 #include "gladllm/ModelInstallTransaction.h"
+#include "gladllm/ModelPreset.h"
 #include "gladllm/ModelRegistry.h"
 #include "gladllm/RuntimePaths.h"
+#include "gladllm/StagedInstall.h"
 #include "gladllm/TaskRegistry.h"
 
 using gladllm::HfFile;
@@ -16,8 +25,10 @@ using gladllm::InstalledState;
 using gladllm::KnownModels;
 using gladllm::ModelCatalog;
 using gladllm::ModelInstallTransaction;
+using gladllm::ModelPreset;
 using gladllm::ModelRegistry;
 using gladllm::RuntimePaths;
+using gladllm::StagedInstall;
 using gladllm::TaskRegistry;
 
 namespace {
@@ -40,6 +51,129 @@ bool write(const QString &dir, const QString &name)
         return false;
     return f.write("GGUF placeholder") >= 0;
 }
+
+QByteArray fakeGguf(int size, char fill)
+{
+    QByteArray data(size, fill);
+    data.replace(0, 4, "GGUF");
+    return data;
+}
+
+QString sha256Of(const QByteArray &data)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+}
+
+class MockHubServer : public QObject
+{
+public:
+    QHash<QString, QByteArray> files;  // "/org/repo/resolve/rev/file" -> bytes
+    QString treeRepo = QStringLiteral("org/repo");
+    QString revision = QStringLiteral("rev123");
+    QString dropFileSuffix;
+    bool failOnDrop = true;
+    int rangeRequests = 0;
+    int mmprojRequests = 0;
+    QStringList requestedPaths;
+
+    bool start()
+    {
+        connect(&m_server, &QTcpServer::newConnection, this, [this]() {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) {
+                m_buf.insert(socket, QByteArray());
+                connect(socket, &QTcpSocket::readyRead, this, [this, socket]() { onRead(socket); });
+                connect(socket, &QTcpSocket::disconnected, this, [this, socket]() {
+                    m_buf.remove(socket);
+                    socket->deleteLater();
+                });
+            }
+        });
+        return m_server.listen(QHostAddress::LocalHost, 0);
+    }
+
+    QUrl baseUrl() const { return QUrl(QStringLiteral("http://127.0.0.1:%1").arg(m_server.serverPort())); }
+
+private:
+    QHash<QTcpSocket *, QByteArray> m_buf;
+    QTcpServer m_server;
+
+    static qint64 parseRangeStart(const QString &range)
+    {
+        if (!range.startsWith(QStringLiteral("bytes=")))
+            return -1;
+        const QString rest = range.mid(6);
+        const int dash = rest.indexOf(QLatin1Char('-'));
+        return dash > 0 ? rest.left(dash).toLongLong() : -1;
+    }
+
+    void onRead(QTcpSocket *socket)
+    {
+        m_buf[socket] += socket->readAll();
+        const int end = m_buf[socket].indexOf("\r\n\r\n");
+        if (end < 0)
+            return;
+        const QByteArray head = m_buf[socket].left(end);
+        m_buf[socket].remove(0, end + 4);
+        const QList<QByteArray> lines = head.split('\n');
+        const QList<QByteArray> reqLine = lines.first().trimmed().split(' ');
+        if (reqLine.size() < 2)
+            return;
+        const QString path = QString::fromLatin1(reqLine.at(1)).section(QLatin1Char('?'), 0, 0);
+        requestedPaths.append(path);
+        QString range;
+        for (int i = 1; i < lines.size(); ++i) {
+            const QByteArray l = lines.at(i).trimmed();
+            if (l.toLower().startsWith("range:"))
+                range = QString::fromLatin1(l.mid(6).trimmed());
+        }
+        if (path == QStringLiteral("/api/models/%1/tree/%2").arg(treeRepo, revision)) {
+            QJsonArray arr;
+            const QString prefix = QStringLiteral("/%1/resolve/%2/").arg(treeRepo, revision);
+            for (auto it = files.constBegin(); it != files.constEnd(); ++it) {
+                if (!it.key().startsWith(prefix))
+                    continue;
+                const QString name = it.key().mid(prefix.size());
+                arr.append(QJsonObject{
+                    {QStringLiteral("type"), QStringLiteral("lfs")},
+                    {QStringLiteral("path"), name},
+                    {QStringLiteral("size"), it.value().size()},
+                    {QStringLiteral("lfs"), QJsonObject{{QStringLiteral("oid"), sha256Of(it.value())}, {QStringLiteral("size"), it.value().size()}}},
+                });
+            }
+            const QByteArray body = QJsonDocument(arr).toJson(QJsonDocument::Compact);
+            socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+            socket->flush();
+            return;
+        }
+        if (!files.contains(path)) {
+            socket->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket->flush();
+            return;
+        }
+        if (path.contains(QStringLiteral("mmproj")))
+            ++mmprojRequests;
+        const QByteArray data = files.value(path);
+        const QByteArray etag = "\"etag-" + QByteArray::number(data.size()) + "\"";
+        if (failOnDrop && !dropFileSuffix.isEmpty() && path.endsWith(dropFileSuffix) && range.isEmpty()) {
+            const int half = data.size() / 2;
+            socket->write("HTTP/1.1 200 OK\r\nETag: " + etag + "\r\nContent-Length: " + QByteArray::number(data.size()) + "\r\nConnection: close\r\n\r\n" + data.left(half));
+            socket->flush();
+            socket->disconnectFromHost();
+            return;
+        }
+        if (!range.isEmpty()) {
+            ++rangeRequests;
+            const qint64 start = parseRangeStart(range);
+            const QByteArray body = (start >= 0 && start < data.size()) ? data.mid(int(start)) : QByteArray();
+            socket->write("HTTP/1.1 206 Partial Content\r\nETag: " + etag + "\r\nContent-Range: bytes " + QByteArray::number(start) + "-" + QByteArray::number(start + body.size() - 1) + "/" +
+                          QByteArray::number(data.size()) + "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+            socket->flush();
+            return;
+        }
+        socket->write("HTTP/1.1 200 OK\r\nETag: " + etag + "\r\nContent-Length: " + QByteArray::number(data.size()) + "\r\nConnection: close\r\n\r\n" + data);
+        socket->flush();
+    }
+};
 
 }  // namespace
 
@@ -260,6 +394,157 @@ private slots:
         QVERIFY(!tx.statusMessage().isEmpty());
 
         tx.shutdown();
+    }
+
+    void resumeSkipsCompletedMmprojAndCommitsCleanly()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        FakeRuntimeSettings settings;
+        settings.runtimeRootDir_ = temp.filePath(QStringLiteral("runtime"));
+        settings.runtimeModelsDir_ = temp.filePath(QStringLiteral("models"));
+        InstalledState installed(settings);
+        TaskRegistry tasks;
+        tasks.registerTask(QStringLiteral("translate"), QStringLiteral("Translate"));
+        tasks.setDefaultTask(QStringLiteral("translate"));
+        KnownModels models;
+
+        const QByteArray modelData = fakeGguf(8192, 'M');
+        const QByteArray mmprojData = fakeGguf(2048, 'V');
+        MockHubServer server;
+        server.files.insert(QStringLiteral("/org/repo/resolve/rev123/model-Q4_K_M.gguf"), modelData);
+        server.files.insert(QStringLiteral("/org/repo/resolve/rev123/mmproj-F16.gguf"), mmprojData);
+        server.dropFileSuffix = QStringLiteral("model-Q4_K_M.gguf");
+        QVERIFY(server.start());
+
+        ModelInstallTransaction tx(settings, installed, models, tasks);
+        tx.setHubBaseUrl(server.baseUrl());
+        tx.setRetryDelaysMs({});
+
+        ModelPreset preset;
+        preset.id = QStringLiteral("test");
+        preset.repo = QStringLiteral("org/repo");
+        preset.revision = QStringLiteral("rev123");
+        preset.model = QStringLiteral("model-Q4_K_M.gguf");
+        preset.mmproj = QStringLiteral("mmproj-F16.gguf");
+        preset.title = QStringLiteral("Test Model");
+        preset.sha256.insert(QStringLiteral("model-q4_k_m.gguf"), sha256Of(modelData));
+        preset.sha256.insert(QStringLiteral("mmproj-f16.gguf"), sha256Of(mmprojData));
+
+        tx.prepare(preset, QStringLiteral("translate"));
+        QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::ReadyToDownload), 5000);
+        tx.installPrepared();
+        QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::Error), 5000);
+
+        QVERIFY(tx.canResume());
+        QVERIFY(tx.progress() > 0.0 && tx.progress() < 1.0);
+        const QString stagingDir = StagedInstall::stagingPathFor(installed.paths().stagingDir(), QStringLiteral("model-org__repo"));
+        QVERIFY(QFileInfo::exists(QDir(stagingDir).filePath(QStringLiteral("model-Q4_K_M.gguf.part"))));
+        QVERIFY(QFileInfo::exists(QDir(stagingDir).filePath(QStringLiteral("mmproj-F16.gguf"))));
+        QCOMPARE(server.mmprojRequests, 1);
+
+        server.failOnDrop = false;
+        tx.resume();
+        QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::Idle), 5000);
+
+        QVERIFY(!tx.canResume());
+        QCOMPARE(server.rangeRequests, 1);
+        QCOMPARE(server.mmprojRequests, 1);  // completed mmproj was skipped, not re-downloaded
+        const QString finalDir = QDir(settings.runtimeModelsDir()).filePath(QStringLiteral("org__repo"));
+        QVERIFY(QFileInfo::exists(QDir(finalDir).filePath(QStringLiteral("model-Q4_K_M.gguf"))));
+        QVERIFY(QFileInfo::exists(QDir(finalDir).filePath(QStringLiteral("mmproj-F16.gguf"))));
+        QVERIFY(!QFileInfo::exists(QDir(finalDir).filePath(QStringLiteral("mmproj-F16-1.gguf"))));
+        QVERIFY(!QFileInfo::exists(QDir(finalDir).filePath(QStringLiteral("model-Q4_K_M.gguf.part"))));
+        QVERIFY(!QFileInfo::exists(QDir(finalDir).filePath(QStringLiteral("model-Q4_K_M.gguf.part.meta"))));
+        QVERIFY(!QFileInfo::exists(stagingDir));
+    }
+
+    void shutdownAfterFailedDownloadDeletesStagingPartials()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        FakeRuntimeSettings settings;
+        settings.runtimeRootDir_ = temp.filePath(QStringLiteral("runtime"));
+        settings.runtimeModelsDir_ = temp.filePath(QStringLiteral("models"));
+        InstalledState installed(settings);
+        TaskRegistry tasks;
+        tasks.registerTask(QStringLiteral("translate"), QStringLiteral("Translate"));
+        tasks.setDefaultTask(QStringLiteral("translate"));
+        KnownModels models;
+
+        const QByteArray modelData = fakeGguf(6000, 'A');
+        MockHubServer server;
+        server.files.insert(QStringLiteral("/org/repo/resolve/rev123/model-Q4_K_M.gguf"), modelData);
+        server.dropFileSuffix = QStringLiteral("model-Q4_K_M.gguf");
+        QVERIFY(server.start());
+
+        ModelInstallTransaction tx(settings, installed, models, tasks);
+        tx.setHubBaseUrl(server.baseUrl());
+        tx.setRetryDelaysMs({});
+
+        ModelPreset preset;
+        preset.id = QStringLiteral("test");
+        preset.repo = QStringLiteral("org/repo");
+        preset.revision = QStringLiteral("rev123");
+        preset.model = QStringLiteral("model-Q4_K_M.gguf");
+        preset.sha256.insert(QStringLiteral("model-q4_k_m.gguf"), sha256Of(modelData));
+
+        tx.prepare(preset, QStringLiteral("translate"));
+        QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::ReadyToDownload), 5000);
+        tx.installPrepared();
+        QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::Error), 5000);
+
+        const QString stagingDir = StagedInstall::stagingPathFor(installed.paths().stagingDir(), QStringLiteral("model-org__repo"));
+        QVERIFY(QFileInfo::exists(QDir(stagingDir).filePath(QStringLiteral("model-Q4_K_M.gguf.part"))));
+
+        tx.shutdown();
+        QVERIFY(!tx.canResume());
+        QVERIFY(!QFileInfo::exists(stagingDir));
+    }
+
+    void cancelAfterFailedDownloadDeletesStagingAndResetsIdle()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        FakeRuntimeSettings settings;
+        settings.runtimeRootDir_ = temp.filePath(QStringLiteral("runtime"));
+        settings.runtimeModelsDir_ = temp.filePath(QStringLiteral("models"));
+        InstalledState installed(settings);
+        TaskRegistry tasks;
+        tasks.registerTask(QStringLiteral("translate"), QStringLiteral("Translate"));
+        tasks.setDefaultTask(QStringLiteral("translate"));
+        KnownModels models;
+
+        const QByteArray modelData = fakeGguf(6000, 'C');
+        MockHubServer server;
+        server.files.insert(QStringLiteral("/org/repo/resolve/rev123/model-Q4_K_M.gguf"), modelData);
+        server.dropFileSuffix = QStringLiteral("model-Q4_K_M.gguf");
+        QVERIFY(server.start());
+
+        ModelInstallTransaction tx(settings, installed, models, tasks);
+        tx.setHubBaseUrl(server.baseUrl());
+        tx.setRetryDelaysMs({});
+
+        ModelPreset preset;
+        preset.id = QStringLiteral("test");
+        preset.repo = QStringLiteral("org/repo");
+        preset.revision = QStringLiteral("rev123");
+        preset.model = QStringLiteral("model-Q4_K_M.gguf");
+        preset.sha256.insert(QStringLiteral("model-q4_k_m.gguf"), sha256Of(modelData));
+
+        tx.prepare(preset, QStringLiteral("translate"));
+        QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::ReadyToDownload), 5000);
+        tx.installPrepared();
+        QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::Error), 5000);
+        QVERIFY(tx.canResume());
+
+        const QString stagingDir = StagedInstall::stagingPathFor(installed.paths().stagingDir(), QStringLiteral("model-org__repo"));
+        QVERIFY(QFileInfo::exists(stagingDir));
+
+        tx.cancel();
+        QCOMPARE(tx.state(), ModelInstallTransaction::State::Idle);
+        QVERIFY(!tx.canResume());
+        QVERIFY(!QFileInfo::exists(stagingDir));
     }
 };
 

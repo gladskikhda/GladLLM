@@ -757,6 +757,18 @@
         <translation>Скачивание %1 …</translation>
     </message>
     <message>
+        <source>Downloading %1 … (%2 / %3)</source>
+        <translation>Скачивание %1 … (%2 / %3)</translation>
+    </message>
+    <message>
+        <source>Download interrupted (%1 / %2) — check your connection and click Resume to continue</source>
+        <translation>Скачивание прервано (%1 / %2) — проверьте соединение и нажмите «Возобновить», чтобы продолжить</translation>
+    </message>
+    <message>
+        <source>Download failed: %1</source>
+        <translation>Скачивание не удалось: %1</translation>
+    </message>
+    <message>
         <location filename="../gladllm/ModelInstallTransaction.cpp" line="213" />
         <location filename="../gladllm/ModelInstallTransaction.cpp" line="335" />
         <source>Ready: %1 (%2)</source>

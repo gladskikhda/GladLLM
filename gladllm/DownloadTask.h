@@ -104,7 +104,7 @@ private:
 
     bool isAllowedUrl(const QUrl &url) const;
 
-    bool hasResumeValidator() const;
+    bool canResume() const;
     QString ifRangeValue() const;
     // Shared tail of verifySha256(): compares the digest (or reports a read
     // failure), removes a mismatching .part and renames it into place.
@@ -153,6 +153,9 @@ private:
 
     QList<int> m_retryDelaysMs = {2000, 5000};
     int m_retryAttempt = 0;
+    int m_totalRetries = 0;
+    qint64 m_highWaterBytes = 0;
+    qint64 m_attemptStartHighWater = 0;
     QTimer m_retryTimer;
 
     QElapsedTimer m_speedClock;

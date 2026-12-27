@@ -3,8 +3,10 @@
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QUrl>
 
 #include <memory>
 
@@ -40,13 +42,17 @@ public:
 
     State state() const { return m_state; }
     bool busy() const { return m_busy; }
+    bool canResume() const { return m_canResume; }
     double progress() const { return m_progress; }
     const QString &statusMessage() const { return m_statusMessage; }
 
     void setInstalled(const QList<ModelEntry> &installed) { m_installed = installed; }
+    void setHubBaseUrl(const QUrl &baseUrl);
+    void setRetryDelaysMs(const QList<int> &delaysMs);
 
     void prepare(const ModelPreset &preset, const QString &role);
     void installPrepared();
+    void resume();
     void cancel();
     void retranslate();
 
@@ -58,6 +64,7 @@ public:
 signals:
     void stateChanged(int state);
     void busyChanged(bool busy);
+    void canResumeChanged(bool canResume);
     void progressChanged(double progress);
     void statusMessageChanged(const QString &message);
     void installedListReplaced(const QList<gladllm::ModelEntry> &installed);
@@ -84,16 +91,20 @@ private:
 
     void setState(State next);
     void setBusy(bool busy);
+    void setCanResume(bool canResume);
     void setProgress(double p);
     void setStatusMessage(const QString &msg);
+    QString downloadingStatusMessage() const;
 
     void beginPrepare(const ModelPreset &preset);
     void onPrepareDone(const InstallPlan &p, const QString &err);
     void beginDownload();
-    void enqueueModelFiles(bool mmprojOnDisk, bool mtpOnDisk);
+    void enqueueModelFiles(const QHash<QString, qint64> &completedSizes);
     void enqueueFile(const QString &repoPath, const QString &repo, const QString &commitSha);
     QString expectedShaFor(const QString &repoPath) const;
     bool preservePendingFiles(QString *error);
+    void cleanupUnlistedStagingFiles() const;
+    void cleanupSessionStaging();
     void maybeFinishDownloads();
     QString hubToken() const;
     void completeInstall();
@@ -104,20 +115,24 @@ private:
     const KnownModels &m_models;
     const TaskRegistry &m_tasks;
     SecretProvider m_secretProvider;
+    QUrl m_hubBaseUrl;
     DownloadManager *m_downloads = nullptr;
     DownloadGroup *m_group = nullptr;
 
     State m_state = Idle;
     bool m_busy = false;
+    bool m_canResume = false;
     double m_progress = 0.0;
     QString m_statusMessage;
 
     InstallPlan m_pending;
     QString m_installDir;
     std::unique_ptr<StagedInstall> m_staging;
+    QSet<QString> m_sessionStagingDirs;
     std::unique_ptr<InstallLockGuard> m_lock;
     QString m_pendingRole;  // install auto-activates this task
     int m_prepareGeneration = 0;
+    int m_downloadGeneration = 0;
     QList<ModelEntry> m_installed;
 };
 

@@ -35,9 +35,12 @@ public:
     QByteArray content;
     QString etag;
     bool honorRanges = false;
+    bool omitEtagOn206 = false;
+    bool return416OnRange = false;
     bool corruptContentRange = false;
     bool streamPartialThenHold = false;
     bool dropMidBody = false;
+    int dropAfterBytes = 0;        // non-zero: drop each response after sending this many bytes
     bool chunkedNoLength = false;  // 200 with Transfer-Encoding: chunked, no Content-Length
     bool zeroLength = false;       // 200 with Content-Length: 0
     int forcedStatus = 0;          // non-zero: answer this status with an empty body
@@ -141,6 +144,12 @@ private:
         requests.append({range, ifRange});
 
         if (!range.isEmpty() && honorRanges) {
+            if (return416OnRange) {
+                QList<QByteArray> headers = baseHeaders();
+                headers.append("Content-Range: bytes */" + QByteArray::number(content.size()));
+                respond(socket, "HTTP/1.1 416 Range Not Satisfiable", headers, QByteArray(), 0, false);
+                return;
+            }
             const bool validatorOk = ifRange.isEmpty() || ifRange == etag;
             if (!validatorOk) {
                 // Validator changed → the server ignores Range and sends 200.
@@ -156,8 +165,20 @@ private:
             }
             const qint64 start = rangeStart(range);
             const QByteArray body = (start >= 0 && start < content.size()) ? content.mid(int(start)) : QByteArray();
-            QList<QByteArray> headers = baseHeaders();
+            QList<QByteArray> headers = omitEtagOn206 ? QList<QByteArray>() : baseHeaders();
             headers.append("Content-Range: bytes " + QByteArray::number(start) + "-" + QByteArray::number(start + body.size() - 1) + "/" + QByteArray::number(content.size()));
+            if (dropAfterBytes > 0 && body.size() > dropAfterBytes) {
+                QByteArray raw;
+                raw += "HTTP/1.1 206 Partial Content\r\n";
+                for (const QByteArray &header : headers)
+                    raw += header + "\r\n";
+                raw += "Content-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n";
+                raw += body.left(dropAfterBytes);
+                socket->write(raw);
+                socket->flush();
+                socket->disconnectFromHost();
+                return;
+            }
             respond(socket, "HTTP/1.1 206 Partial Content", headers, body, -1, false);
             return;
         }
@@ -188,7 +209,7 @@ private:
             return;
         }
 
-        if (dropMidBody) {
+        if (dropMidBody || dropAfterBytes > 0) {
             // The 200 headers promise the full length, half the body arrives,
             // then the connection closes — the transfer breaks mid-stream.
             QList<QByteArray> headers = baseHeaders();
@@ -198,7 +219,7 @@ private:
             for (const QByteArray &header : headers)
                 raw += header + "\r\n";
             raw += "Content-Length: " + QByteArray::number(content.size()) + "\r\n\r\n";
-            raw += content.left(content.size() / 2);
+            raw += content.left(dropAfterBytes > 0 ? dropAfterBytes : content.size() / 2);
             socket->write(raw);
             socket->flush();
             socket->disconnectFromHost();
@@ -306,6 +327,12 @@ private slots:
     // from the .part and completes without the user re-clicking.
     void retryAfterDroppedConnectionResumesAndCompletes();
     void retryGivesUpAndKeepsPartForManualResume();
+    void retryAfterDropped206ResumesAndCompletes();
+    void resumeWithoutEtagAllowedWhenSha256Pinned();
+    void partialContentOmittingEtagKeepsSavedValidator();
+    void http416OnResumeRestartsFresh();
+    void alreadyCompletePartVerifiesWithoutRangeRequest();
+    void groupProgressFreezesOnFailureAndAccountsForCompletedBytes();
     void httpErrorIsNotRetried();
     // A group's progress must be its own, not the manager's aggregate: the
     // manager is shared and keeps terminal tasks, so a second install used to be
@@ -696,6 +723,154 @@ void TestDownloadManager::retryGivesUpAndKeepsPartForManualResume()
     QVERIFY(!task->error().isEmpty());
     // The .part survives a failed download: the next manual attempt resumes.
     QVERIFY(QFile::exists(QDir(dir.path()).filePath("big.bin.part")));
+}
+
+void TestDownloadManager::retryAfterDropped206ResumesAndCompletes()
+{
+    QTemporaryDir dir;
+    TestServer server;
+    const QByteArray data = pattern(10000);
+    server.content = data;
+    server.etag = kEtagV1;
+    server.honorRanges = true;
+    server.dropAfterBytes = 2500;  // 4 drops across 200 + 206 responses
+    QVERIFY(server.start());
+
+    DownloadManager mgr;
+    mgr.setAllowLoopbackHttp(true);
+    mgr.setRetryDelaysMs({0, 0});
+    const int row = mgr.enqueue(makeReq(server.url("big.bin"), dir.path(), "big.bin", sha256Hex(data)));
+    DownloadTask *task = mgr.taskAt(row);
+    QTRY_COMPARE_WITH_TIMEOUT(int(task->state()), int(DownloadTask::State::Completed), 10000);
+
+    QCOMPARE(server.requests.size(), 4);
+    QCOMPARE(server.requests.at(1).range, QStringLiteral("bytes=2500-"));
+    QCOMPARE(server.requests.at(2).range, QStringLiteral("bytes=5000-"));
+    QCOMPARE(server.requests.at(3).range, QStringLiteral("bytes=7500-"));
+    QCOMPARE(readFile(QDir(dir.path()).filePath("big.bin")), data);
+}
+
+void TestDownloadManager::resumeWithoutEtagAllowedWhenSha256Pinned()
+{
+    QTemporaryDir dir;
+    TestServer server;
+    const QByteArray data = pattern(6000);
+    server.content = data;
+    server.etag.clear();  // no ETag or Last-Modified
+    server.honorRanges = true;
+    QVERIFY(server.start());
+
+    QVERIFY(seedPartial(dir.path(), "pinned.bin", data, 2400, QString()));
+
+    DownloadManager mgr;
+    mgr.setAllowLoopbackHttp(true);
+    const int row = mgr.enqueue(makeReq(server.url("pinned.bin"), dir.path(), "pinned.bin", sha256Hex(data)));
+    DownloadTask *task = mgr.taskAt(row);
+    QTRY_COMPARE_WITH_TIMEOUT(int(task->state()), int(DownloadTask::State::Completed), 5000);
+
+    QCOMPARE(server.requests.size(), 1);
+    QCOMPARE(server.requests.first().range, QStringLiteral("bytes=2400-"));
+    QVERIFY(server.requests.first().ifRange.isEmpty());
+    QCOMPARE(readFile(QDir(dir.path()).filePath("pinned.bin")), data);
+}
+
+void TestDownloadManager::partialContentOmittingEtagKeepsSavedValidator()
+{
+    QTemporaryDir dir;
+    TestServer server;
+    const QByteArray data = pattern(8000);
+    server.content = data;
+    server.etag = kEtagV1;
+    server.honorRanges = true;
+    server.omitEtagOn206 = true;
+    server.dropAfterBytes = 2000;
+    QVERIFY(server.start());
+
+    DownloadManager mgr;
+    mgr.setAllowLoopbackHttp(true);
+    mgr.setRetryDelaysMs({0, 0});
+    const int row = mgr.enqueue(makeReq(server.url("keep.bin"), dir.path(), "keep.bin", sha256Hex(data)));
+    DownloadTask *task = mgr.taskAt(row);
+    QTRY_COMPARE_WITH_TIMEOUT(int(task->state()), int(DownloadTask::State::Completed), 10000);
+
+    QVERIFY(server.requests.size() >= 3);
+    QCOMPARE(server.requests.at(1).ifRange, kEtagV1);
+    QCOMPARE(server.requests.at(2).ifRange, kEtagV1);
+    QCOMPARE(readFile(QDir(dir.path()).filePath("keep.bin")), data);
+}
+
+void TestDownloadManager::http416OnResumeRestartsFresh()
+{
+    QTemporaryDir dir;
+    TestServer server;
+    const QByteArray data = pattern(5000);
+    server.content = data;
+    server.etag = kEtagV1;
+    server.honorRanges = true;
+    server.return416OnRange = true;
+    QVERIFY(server.start());
+
+    QVERIFY(seedPartial(dir.path(), "r416.bin", data, 2000, kEtagV1));
+
+    DownloadManager mgr;
+    mgr.setAllowLoopbackHttp(true);
+    const int row = mgr.enqueue(makeReq(server.url("r416.bin"), dir.path(), "r416.bin", sha256Hex(data)));
+    DownloadTask *task = mgr.taskAt(row);
+    QTRY_COMPARE_WITH_TIMEOUT(int(task->state()), int(DownloadTask::State::Completed), 5000);
+
+    QCOMPARE(server.requests.size(), 2);
+    QCOMPARE(server.requests.at(0).range, QStringLiteral("bytes=2000-"));
+    QVERIFY(server.requests.at(1).range.isEmpty());
+    QCOMPARE(readFile(QDir(dir.path()).filePath("r416.bin")), data);
+}
+
+void TestDownloadManager::alreadyCompletePartVerifiesWithoutRangeRequest()
+{
+    QTemporaryDir dir;
+    TestServer server;
+    const QByteArray data = pattern(4096);
+    server.content = data;
+    server.etag = kEtagV1;
+    server.honorRanges = true;
+    QVERIFY(server.start());
+
+    QVERIFY(seedPartial(dir.path(), "done.bin", data, data.size(), kEtagV1));
+
+    DownloadManager mgr;
+    mgr.setAllowLoopbackHttp(true);
+    const int row = mgr.enqueue(makeReq(server.url("done.bin"), dir.path(), "done.bin", sha256Hex(data)));
+    DownloadTask *task = mgr.taskAt(row);
+    QTRY_COMPARE_WITH_TIMEOUT(int(task->state()), int(DownloadTask::State::Completed), 5000);
+
+    QCOMPARE(server.requests.size(), 0);
+    QCOMPARE(readFile(QDir(dir.path()).filePath("done.bin")), data);
+    QVERIFY(!QFile::exists(QDir(dir.path()).filePath("done.bin.part")));
+}
+
+void TestDownloadManager::groupProgressFreezesOnFailureAndAccountsForCompletedBytes()
+{
+    QTemporaryDir dir;
+    TestServer server;
+    server.content = pattern(8000);
+    server.etag = kEtagV1;
+    server.dropMidBody = true;
+    QVERIFY(server.start());
+
+    DownloadManager mgr;
+    mgr.setAllowLoopbackHttp(true);
+    mgr.setRetryDelaysMs({});
+    DownloadGroup group(&mgr);
+    group.begin();
+    group.addCompletedBytes(2000);
+    QCOMPARE(group.progress(), 1.0);
+
+    group.enqueue(makeReq(server.url("part.bin"), dir.path(), "part.bin"));
+    QTRY_COMPARE_WITH_TIMEOUT(int(mgr.taskAt(0)->state()), int(DownloadTask::State::Failed), 5000);
+    QVERIFY(group.failed());
+    // 2000 completed + 4000 received = 6000 / 10000 = 0.6 (must NOT jump to 1.0)
+    QCOMPARE(group.receivedBytes(), qint64(6000));
+    QCOMPARE(group.totalBytes(), qint64(10000));
+    QVERIFY(qAbs(group.progress() - 0.6) < 0.01);
 }
 
 void TestDownloadManager::httpErrorIsNotRetried()

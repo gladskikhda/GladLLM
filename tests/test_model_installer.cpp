@@ -1,6 +1,13 @@
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -2064,6 +2071,210 @@ private slots:
         QCOMPARE(usageOfQ8(), 0);
         mi.setDraftRuntimeModes({});
         QCOMPARE(usageOfQ8(), 1);
+    }
+
+    void multiModelQueueResumesInterruptedModelAndContinuesQueue()
+    {
+        auto sha256Hex = [](const QByteArray &data) { return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex()); };
+        auto fakeGguf = [](int size, char fill) {
+            QByteArray data(size, fill);
+            data.replace(0, 4, "GGUF");
+            return data;
+        };
+
+        const QByteArray mineruData = fakeGguf(6000, 'A');
+        const QByteArray glmData = fakeGguf(4000, 'B');
+        const QString rev = QStringLiteral("rev1");
+        const QString repo1 = QStringLiteral("gladskikh/MinerU2.5-Pro-2605-1.2B-GGUF");
+        const QString repo2 = QStringLiteral("ggml-org/GLM-OCR-GGUF");
+        const QString file1 = QStringLiteral("MinerU2.5-Pro-2605-1.2B.Q4_K_M.gguf");
+        const QString file2 = QStringLiteral("GLM-OCR-Q8_0.gguf");
+
+        QHash<QString, QByteArray> files;
+        files.insert(QStringLiteral("/%1/resolve/%2/%3").arg(repo1, rev, file1), mineruData);
+        files.insert(QStringLiteral("/%1/resolve/%2/%3").arg(repo2, rev, file2), glmData);
+
+        bool dropFirst = true;
+        int rangeRequests = 0;
+        QTcpServer server;
+        QHash<QTcpSocket *, QByteArray> buffers;
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                buffers.insert(socket, QByteArray());
+                QObject::connect(socket, &QTcpSocket::readyRead, &server, [&, socket]() {
+                    buffers[socket] += socket->readAll();
+                    const int end = buffers[socket].indexOf("\r\n\r\n");
+                    if (end < 0)
+                        return;
+                    const QByteArray head = buffers[socket].left(end);
+                    buffers[socket].remove(0, end + 4);
+                    const QList<QByteArray> lines = head.split('\n');
+                    const QString path = QString::fromLatin1(lines.first().trimmed().split(' ').at(1)).section(QLatin1Char('?'), 0, 0);
+                    QString range;
+                    for (int i = 1; i < lines.size(); ++i) {
+                        const QByteArray l = lines.at(i).trimmed();
+                        if (l.toLower().startsWith("range:"))
+                            range = QString::fromLatin1(l.mid(6).trimmed());
+                    }
+                    auto sendTree = [&](const QString &file, const QByteArray &data) {
+                        const QJsonArray arr{QJsonObject{
+                            {QStringLiteral("type"), QStringLiteral("lfs")},
+                            {QStringLiteral("path"), file},
+                            {QStringLiteral("size"), data.size()},
+                            {QStringLiteral("lfs"), QJsonObject{{QStringLiteral("oid"), sha256Hex(data)}, {QStringLiteral("size"), data.size()}}},
+                        }};
+                        const QByteArray body = QJsonDocument(arr).toJson(QJsonDocument::Compact);
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                        socket->flush();
+                    };
+                    if (path == QStringLiteral("/api/models/%1").arg(repo1) || path == QStringLiteral("/api/models/%1").arg(repo2)) {
+                        const QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("sha"), rev}}).toJson(QJsonDocument::Compact);
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                        socket->flush();
+                        return;
+                    }
+                    if (path == QStringLiteral("/api/models/%1/tree/%2").arg(repo1, rev)) {
+                        sendTree(file1, mineruData);
+                        return;
+                    }
+                    if (path == QStringLiteral("/api/models/%1/tree/%2").arg(repo2, rev)) {
+                        sendTree(file2, glmData);
+                        return;
+                    }
+                    if (!files.contains(path)) {
+                        socket->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        socket->flush();
+                        return;
+                    }
+                    const QByteArray data = files.value(path);
+                    const QByteArray etag = "\"e-" + QByteArray::number(data.size()) + "\"";
+                    if (dropFirst && path.endsWith(file1) && range.isEmpty()) {
+                        const int half = data.size() / 2;
+                        socket->write("HTTP/1.1 200 OK\r\nETag: " + etag + "\r\nContent-Length: " + QByteArray::number(data.size()) + "\r\nConnection: close\r\n\r\n" + data.left(half));
+                        socket->flush();
+                        socket->disconnectFromHost();
+                        return;
+                    }
+                    if (!range.isEmpty()) {
+                        ++rangeRequests;
+                        const qint64 start = range.mid(6).section(QLatin1Char('-'), 0, 0).toLongLong();
+                        const QByteArray body = data.mid(int(start));
+                        socket->write("HTTP/1.1 206 Partial Content\r\nETag: " + etag + "\r\nContent-Range: bytes " + QByteArray::number(start) + "-" + QByteArray::number(start + body.size() - 1) +
+                                      "/" + QByteArray::number(data.size()) + "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                        socket->flush();
+                        return;
+                    }
+                    socket->write("HTTP/1.1 200 OK\r\nETag: " + etag + "\r\nContent-Length: " + QByteArray::number(data.size()) + "\r\nConnection: close\r\n\r\n" + data);
+                    socket->flush();
+                });
+                QObject::connect(socket, &QTcpSocket::disconnected, &server, [&, socket]() {
+                    buffers.remove(socket);
+                    socket->deleteLater();
+                });
+            }
+        });
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+        std::unique_ptr<Setup> s = makeMultiQuantSetup();
+        QVERIFY(s != nullptr);
+        ModelInstaller &mi = *s->installer;
+        mi.setHubBaseUrl(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort())));
+        mi.setRetryDelaysMs({});
+
+        const QVariantList choices = {
+            QVariantMap{{QStringLiteral("task"), QStringLiteral("layout")}, {QStringLiteral("key"), QStringLiteral("mineru")}, {QStringLiteral("quantId"), QStringLiteral("q4_k_m")}},
+            QVariantMap{{QStringLiteral("task"), QStringLiteral("blockRecognition")}, {QStringLiteral("key"), QStringLiteral("glm-ocr")}, {QStringLiteral("quantId"), QStringLiteral("q8_0")}},
+        };
+
+        mi.queueTaskInstalls(choices);
+        QTRY_COMPARE_WITH_TIMEOUT(mi.stateInt(), int(ModelInstaller::State::Error), 10000);
+        QVERIFY(mi.canResume());
+        QVERIFY(!mi.taskQueueActive());
+
+        dropFirst = false;
+        mi.resumeInstall();
+        QTRY_VERIFY_WITH_TIMEOUT(!mi.taskQueueActive() && !mi.busy(), 10000);
+        QCOMPARE(mi.stateInt(), int(ModelInstaller::State::Idle));
+        QVERIFY(!mi.canResume());
+        QCOMPARE(rangeRequests, 1);
+
+        QVERIFY(QFileInfo::exists(QDir(s->settings.runtimeModelsDir()).filePath(QStringLiteral("gladskikh__MinerU2.5-Pro-2605-1.2B-GGUF/") + file1)));
+        QVERIFY(QFileInfo::exists(QDir(s->settings.runtimeModelsDir()).filePath(QStringLiteral("ggml-org__GLM-OCR-GGUF/") + file2)));
+        QCOMPARE(s->settings.modelPathForTask(QStringLiteral("layout")), QDir(s->settings.runtimeModelsDir()).filePath(QStringLiteral("gladskikh__MinerU2.5-Pro-2605-1.2B-GGUF/") + file1));
+        QCOMPARE(s->settings.modelPathForTask(QStringLiteral("blockRecognition")), QDir(s->settings.runtimeModelsDir()).filePath(QStringLiteral("ggml-org__GLM-OCR-GGUF/") + file2));
+    }
+
+    void cancelTaskInstallsWhilePausedClearsResumeAndPartials()
+    {
+        auto sha256Hex = [](const QByteArray &data) { return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex()); };
+        QByteArray mineruData(6000, 'Z');
+        mineruData.replace(0, 4, "GGUF");
+        const QString rev = QStringLiteral("rev1");
+        const QString repo1 = QStringLiteral("gladskikh/MinerU2.5-Pro-2605-1.2B-GGUF");
+        const QString file1 = QStringLiteral("MinerU2.5-Pro-2605-1.2B.Q4_K_M.gguf");
+
+        QTcpServer server;
+        QHash<QTcpSocket *, QByteArray> buffers;
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                buffers.insert(socket, QByteArray());
+                QObject::connect(socket, &QTcpSocket::readyRead, &server, [&, socket]() {
+                    buffers[socket] += socket->readAll();
+                    const int end = buffers[socket].indexOf("\r\n\r\n");
+                    if (end < 0)
+                        return;
+                    const QByteArray head = buffers[socket].left(end);
+                    buffers[socket].remove(0, end + 4);
+                    const QString path = QString::fromLatin1(head.split('\n').first().trimmed().split(' ').at(1)).section(QLatin1Char('?'), 0, 0);
+                    if (path == QStringLiteral("/api/models/%1").arg(repo1)) {
+                        const QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("sha"), rev}}).toJson(QJsonDocument::Compact);
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                        socket->flush();
+                        return;
+                    }
+                    if (path == QStringLiteral("/api/models/%1/tree/%2").arg(repo1, rev)) {
+                        const QJsonArray arr{QJsonObject{
+                            {QStringLiteral("type"), QStringLiteral("lfs")},
+                            {QStringLiteral("path"), file1},
+                            {QStringLiteral("size"), mineruData.size()},
+                            {QStringLiteral("lfs"), QJsonObject{{QStringLiteral("oid"), sha256Hex(mineruData)}, {QStringLiteral("size"), mineruData.size()}}},
+                        }};
+                        const QByteArray body = QJsonDocument(arr).toJson(QJsonDocument::Compact);
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                        socket->flush();
+                        return;
+                    }
+                    socket->write("HTTP/1.1 200 OK\r\nETag: \"e1\"\r\nContent-Length: " + QByteArray::number(mineruData.size()) + "\r\nConnection: close\r\n\r\n" +
+                                  mineruData.left(mineruData.size() / 2));
+                    socket->flush();
+                    socket->disconnectFromHost();
+                });
+                QObject::connect(socket, &QTcpSocket::disconnected, &server, [&, socket]() {
+                    buffers.remove(socket);
+                    socket->deleteLater();
+                });
+            }
+        });
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+        std::unique_ptr<Setup> s = makeMultiQuantSetup();
+        QVERIFY(s != nullptr);
+        ModelInstaller &mi = *s->installer;
+        mi.setHubBaseUrl(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort())));
+        mi.setRetryDelaysMs({});
+
+        mi.queueTaskInstalls(
+            {QVariantMap{{QStringLiteral("task"), QStringLiteral("layout")}, {QStringLiteral("key"), QStringLiteral("mineru")}, {QStringLiteral("quantId"), QStringLiteral("q4_k_m")}}});
+        QTRY_COMPARE_WITH_TIMEOUT(mi.stateInt(), int(ModelInstaller::State::Error), 10000);
+        QVERIFY(mi.canResume());
+
+        const QString stagingDir = QDir(s->settings.runtimeRootDir()).filePath(QStringLiteral("runtime/staging/model-gladskikh__MinerU2.5-Pro-2605-1.2B-GGUF"));
+        QVERIFY(QFileInfo::exists(QDir(stagingDir).filePath(file1 + QStringLiteral(".part"))));
+
+        mi.cancelTaskInstalls();
+        QVERIFY(!mi.canResume());
+        QCOMPARE(mi.stateInt(), int(ModelInstaller::State::Idle));
+        QVERIFY(!QFileInfo::exists(stagingDir));
     }
 };
 

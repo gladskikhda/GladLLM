@@ -17,8 +17,17 @@ void DownloadGroup::begin()
     m_done = 0;
     m_failed = false;
     m_firstError.clear();
-    m_finishedBytes = 0;
+    m_settledReceivedBytes = 0;
+    m_settledTotalBytes = 0;
     m_tasks.clear();
+}
+
+void DownloadGroup::addCompletedBytes(qint64 bytes)
+{
+    const qint64 positive = qMax<qint64>(0, bytes);
+    m_settledReceivedBytes += positive;
+    m_settledTotalBytes += positive;
+    emit progressChanged();
 }
 
 void DownloadGroup::enqueue(const DownloadTask::Request &request)
@@ -32,30 +41,55 @@ void DownloadGroup::enqueue(const DownloadTask::Request &request)
         onOneFinished(task, st == DownloadTask::State::Completed);
 }
 
-double DownloadGroup::progress() const
+qint64 DownloadGroup::receivedBytes() const
 {
-    qint64 total = m_finishedBytes;
-    qint64 received = m_finishedBytes;
+    qint64 received = m_settledReceivedBytes;
     for (const QPointer<DownloadTask> &task : m_tasks) {
         if (!task)
             continue;
         const qint64 taskTotal = task->totalBytes();
         if (taskTotal <= 0)
-            continue;  // size still unknown (not started yet)
-        total += taskTotal;
+            continue;
         received += (std::min)(task->receivedBytes(), taskTotal);
     }
+    return received;
+}
+
+qint64 DownloadGroup::totalBytes() const
+{
+    qint64 total = m_settledTotalBytes;
+    for (const QPointer<DownloadTask> &task : m_tasks) {
+        if (!task)
+            continue;
+        const qint64 taskTotal = task->totalBytes();
+        if (taskTotal <= 0)
+            continue;
+        total += taskTotal;
+    }
+    return total;
+}
+
+double DownloadGroup::progress() const
+{
+    const qint64 total = totalBytes();
     if (total <= 0)
         return 0.0;
-    return double(received) / double(total);
+    return std::clamp(double(receivedBytes()) / double(total), 0.0, 1.0);
 }
 
 void DownloadGroup::onOneFinished(DownloadTask *task, bool ok)
 {
-    // A finished task leaves the live list: the manager may delete it, and
-    // the group keeps only the size it accounted for.
-    if (task)
-        m_finishedBytes += qMax<qint64>(0, task->totalBytes());
+    if (task) {
+        const qint64 taskTotal = qMax<qint64>(0, task->totalBytes());
+        if (ok) {
+            m_settledReceivedBytes += taskTotal;
+            m_settledTotalBytes += taskTotal;
+        } else {
+            const qint64 received = qMax<qint64>(0, task->receivedBytes());
+            m_settledReceivedBytes += received;
+            m_settledTotalBytes += qMax(taskTotal, received);
+        }
+    }
     m_tasks.removeOne(task);
     ++m_done;
     if (!ok) {

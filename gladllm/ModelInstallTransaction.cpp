@@ -12,11 +12,14 @@
 #include <algorithm>
 #include <utility>
 
+#include "gladllm/ByteSize.h"
 #include "gladllm/DownloadGroup.h"
 #include "gladllm/DownloadManager.h"
 #include "gladllm/FileDigest.h"
 #include "gladllm/HostInfo.h"
+#include "gladllm/HttpClient.h"
 #include "gladllm/InstalledState.h"
+#include "gladllm/InstallTransaction.h"
 #include "gladllm/KnownModels.h"
 #include "gladllm/RuntimePaths.h"
 #include "gladllm/RuntimeSettings.h"
@@ -138,13 +141,29 @@ ModelInstallTransaction::ModelInstallTransaction(RuntimeSettings &settings, Inst
     : QObject(parent), m_settings(settings), m_installState(state), m_models(models), m_tasks(tasks), m_downloads(new DownloadManager(this)), m_pendingRole(tasks.defaultTask())
 {
     m_group = new DownloadGroup(m_downloads, this);
-    connect(m_group, &DownloadGroup::progressChanged, this, [this]() { setProgress(m_group->progress()); });
+    connect(m_group, &DownloadGroup::progressChanged, this, [this]() {
+        setProgress(m_group->progress());
+        if (m_state == State::Downloading)
+            setStatusMessage(downloadingStatusMessage());
+    });
     connect(m_group, &DownloadGroup::allFinished, this, [this](bool) { maybeFinishDownloads(); });
 }
 
 void ModelInstallTransaction::setSecretProvider(const SecretProvider &provider)
 {
     m_secretProvider = provider;
+}
+
+void ModelInstallTransaction::setHubBaseUrl(const QUrl &baseUrl)
+{
+    m_hubBaseUrl = baseUrl;
+    const bool loopbackHttp = baseUrl.isValid() && baseUrl.scheme().compare(QStringLiteral("http"), Qt::CaseInsensitive) == 0 && HttpClient::isAllowedUrl(baseUrl, true);
+    m_downloads->setAllowLoopbackHttp(loopbackHttp);
+}
+
+void ModelInstallTransaction::setRetryDelaysMs(const QList<int> &delaysMs)
+{
+    m_downloads->setRetryDelaysMs(delaysMs);
 }
 
 QString ModelInstallTransaction::hubToken() const
@@ -157,18 +176,35 @@ QString ModelInstallTransaction::hubToken() const
 
 ModelInstallTransaction::~ModelInstallTransaction()
 {
-    m_staging.reset();
-    releaseInstallLock();
-    if (m_downloads)
-        m_downloads->cancelAll(true);
+    shutdown();
 }
 
 void ModelInstallTransaction::shutdown()
 {
-    m_staging.reset();
-    releaseInstallLock();
+    ++m_prepareGeneration;
+    ++m_downloadGeneration;
     if (m_downloads)
         m_downloads->cancelAll(true);
+    if (m_staging) {
+        m_staging->setKeepOnDestruct(false);
+        m_staging.reset();
+    }
+    cleanupSessionStaging();
+    setCanResume(false);
+    releaseInstallLock();
+    if (m_installState.installLock().tryLock(0)) {
+        InstallTransaction::cleanupStaging(m_installState.paths(), false);
+        m_installState.installLock().unlock();
+    }
+}
+
+void ModelInstallTransaction::cleanupSessionStaging()
+{
+    for (const QString &dir : std::as_const(m_sessionStagingDirs)) {
+        if (!dir.isEmpty() && QFileInfo::exists(dir))
+            QDir(dir).removeRecursively();
+    }
+    m_sessionStagingDirs.clear();
 }
 
 void ModelInstallTransaction::setState(State next)
@@ -187,6 +223,14 @@ void ModelInstallTransaction::setBusy(bool busy)
     emit busyChanged(busy);
 }
 
+void ModelInstallTransaction::setCanResume(bool canResume)
+{
+    if (m_canResume == canResume)
+        return;
+    m_canResume = canResume;
+    emit canResumeChanged(canResume);
+}
+
 void ModelInstallTransaction::setProgress(double p)
 {
     if (qFuzzyCompare(m_progress, p) || p < 0.0 || p > 1.0)
@@ -203,11 +247,19 @@ void ModelInstallTransaction::setStatusMessage(const QString &msg)
     emit statusMessageChanged(msg);
 }
 
+QString ModelInstallTransaction::downloadingStatusMessage() const
+{
+    const qint64 total = m_group ? m_group->totalBytes() : 0;
+    if (total > 0)
+        return tr("Downloading %1 … (%2 / %3)").arg(m_pending.title, formatBytes(m_group->receivedBytes()), formatBytes(total));
+    return tr("Downloading %1 …").arg(m_pending.title);
+}
+
 void ModelInstallTransaction::retranslate()
 {
     switch (m_state) {
     case State::Downloading:
-        setStatusMessage(tr("Downloading %1 …").arg(m_pending.title));
+        setStatusMessage(downloadingStatusMessage());
         break;
     case State::ReadyToDownload:
         setStatusMessage(tr("Ready: %1 (%2)").arg(m_pending.title, m_pending.repo));
@@ -229,6 +281,7 @@ void ModelInstallTransaction::prepare(const ModelPreset &preset, const QString &
 
 void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
 {
+    setCanResume(false);
     setBusy(true);
     setState(State::Fetching);
     setStatusMessage(tr("Looking up %1 …").arg(preset.repo));
@@ -240,10 +293,11 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
 
     const QString token = hubToken();
     const QString modelsDir = m_installState.paths().modelsDir();
+    const QUrl hubBaseUrl = m_hubBaseUrl;
     const ModelTaskBinding *binding = m_models.binding(preset.modelId, m_pendingRole);
     const QJsonObject appFields = binding ? binding->appFields : QJsonObject();
 
-    QFuture<std::pair<InstallPlan, QString>> future = QtConcurrent::run([repo, pin, prefer, preferMmproj, preset, appFields, token, modelsDir]() -> std::pair<InstallPlan, QString> {
+    QFuture<std::pair<InstallPlan, QString>> future = QtConcurrent::run([repo, pin, prefer, preferMmproj, preset, appFields, token, modelsDir, hubBaseUrl]() -> std::pair<InstallPlan, QString> {
         QNetworkAccessManager nam;
         QString err;
         QByteArray auth;
@@ -253,11 +307,11 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
         if (!pin.isEmpty()) {
             rev = pin;
         } else {
-            rev = ModelCatalog::fetchHeadSha(&nam, repo, err, auth);
+            rev = ModelCatalog::fetchHeadSha(&nam, repo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
             if (rev.isEmpty())
                 return {InstallPlan{}, err.isEmpty() ? QObject::tr("Could not resolve repository %1").arg(repo) : err};
         }
-        const QList<HfFile> tree = ModelCatalog::fetchTree(&nam, repo, rev, err, auth);
+        const QList<HfFile> tree = ModelCatalog::fetchTree(&nam, repo, rev, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
         if (tree.isEmpty())
             return {InstallPlan{}, err.isEmpty() ? QObject::tr("No files found in %1").arg(repo) : err};
 
@@ -277,11 +331,11 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
             } else if (mtpRepo == repo) {
                 mtpRevision = rev;
             } else {
-                mtpRevision = ModelCatalog::fetchHeadSha(&nam, mtpRepo, err, auth);
+                mtpRevision = ModelCatalog::fetchHeadSha(&nam, mtpRepo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
                 if (mtpRevision.isEmpty())
                     return {InstallPlan{}, err.isEmpty() ? QObject::tr("Could not resolve repository %1").arg(mtpRepo) : err};
             }
-            const QList<HfFile> mtpTree = mtpRepo == repo ? tree : ModelCatalog::fetchTree(&nam, mtpRepo, mtpRevision, err, auth);
+            const QList<HfFile> mtpTree = mtpRepo == repo ? tree : ModelCatalog::fetchTree(&nam, mtpRepo, mtpRevision, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
             if (mtpTree.isEmpty())
                 return {InstallPlan{}, err.isEmpty() ? QObject::tr("No files found in %1").arg(mtpRepo) : err};
             const QString wantLeaf = ModelCatalog::leafName(preset.mtp);
@@ -348,69 +402,110 @@ void ModelInstallTransaction::installPrepared()
     beginDownload();
 }
 
+void ModelInstallTransaction::resume()
+{
+    if (m_busy || !m_canResume || m_pending.modelNames.isEmpty())
+        return;
+    beginDownload();
+}
+
 void ModelInstallTransaction::beginDownload()
 {
     m_installState.ensureDirectories();
 
     const RuntimePaths paths = m_installState.paths();
-    m_staging.reset();
-    m_staging = std::make_unique<StagedInstall>(StagedInstall::stagingPathFor(paths.stagingDir(), QStringLiteral("model-%1").arg(repoDirName(m_pending.repo))), m_pending.dir);
+    const QString targetStaging = StagedInstall::stagingPathFor(paths.stagingDir(), QStringLiteral("model-%1").arg(repoDirName(m_pending.repo)));
+    if (m_staging && m_staging->stagingPath() == targetStaging && m_staging->isValid()) {
+        m_staging->setFinalPath(m_pending.dir);
+        QDir().mkpath(targetStaging);
+    } else {
+        // Keep another paused model's staging dir on disk until app exit so
+        // switching tasks doesn't discard its partial download.
+        if (m_staging)
+            m_staging->setKeepOnDestruct(true);
+        m_staging = std::make_unique<StagedInstall>(targetStaging, m_pending.dir);
+    }
     if (!m_staging->isValid()) {
         setBusy(false);
         setStatusMessage(m_staging->error());
         setState(State::Error);
         return;
     }
+    m_sessionStagingDirs.insert(targetStaging);
     if (!m_lock || !m_lock->held()) {
         if (!m_lock)
             m_lock = std::make_unique<InstallLockGuard>([this]() -> QLockFile & { return m_installState.installLock(); });
         if (!m_lock->tryLock()) {
             setBusy(false);
+            setCanResume(true);
             setStatusMessage(tr("Another %1 instance is installing a model right "
                                 "now; try again in a moment.")
                                  .arg(applicationName()));
             setState(State::Error);
-            m_staging.reset();
             m_lock.reset();
             return;
         }
     }
     m_installDir = m_staging->stagingPath();
 
+    setCanResume(false);
     setState(State::Downloading);
     setBusy(true);
-    setProgress(0.0);
     setStatusMessage(tr("Downloading %1 …").arg(m_pending.title));
 
     m_group->begin();
 
-    if (m_pending.mmprojRel.isEmpty() && m_pending.mtpRel.isEmpty()) {
-        enqueueModelFiles(false, false);
-        return;
-    }
     const QString dir = m_installDir;
-    const QString mmprojRel = m_pending.mmprojRel;
-    const QString mtpRel = m_pending.mtpRel;
-    const QString expectedMmproj = mmprojRel.isEmpty() ? QString() : expectedShaFor(mmprojRel);
-    const QString expectedMtp = mtpRel.isEmpty() ? QString() : expectedShaFor(mtpRel);
     const QString revision = m_pending.revision;
     const QList<ModelEntry> installed = m_installed;
-    auto *watcher = new QFutureWatcher<std::pair<bool, bool>>(this);
-    connect(watcher, &QFutureWatcher<std::pair<bool, bool>>::finished, this, [this, watcher, dir, mmprojRel, mtpRel, expectedMmproj, expectedMtp, revision, installed]() {
-        const std::pair<bool, bool> onDisk = watcher->result();
+    struct PendingCheck {
+        QString relPath;
+        QString leaf;
+        QString expectedSha;
+        QString ModelEntry::*moduleField;
+    };
+    QList<PendingCheck> checks;
+    for (const QString &path : std::as_const(m_pending.modelNames))
+        checks.append({path, ModelCatalog::leafName(path), expectedShaFor(path), nullptr});
+    if (!m_pending.mmprojRel.isEmpty())
+        checks.append({m_pending.mmprojRel, ModelCatalog::leafName(m_pending.mmprojRel), expectedShaFor(m_pending.mmprojRel), &ModelEntry::mmprojPath});
+    if (!m_pending.mtpRel.isEmpty())
+        checks.append({m_pending.mtpRel, ModelCatalog::leafName(m_pending.mtpRel), expectedShaFor(m_pending.mtpRel), &ModelEntry::draftPath});
+
+    const int downloadGen = ++m_downloadGeneration;
+    auto *watcher = new QFutureWatcher<QHash<QString, qint64>>(this);
+    connect(watcher, &QFutureWatcher<QHash<QString, qint64>>::finished, this, [this, watcher, downloadGen]() {
+        const QHash<QString, qint64> completedSizes = watcher->result();
         watcher->deleteLater();
-        if (m_state != State::Downloading)
-            return;  // cancelled meanwhile
-        enqueueModelFiles(onDisk.first, onDisk.second);
+        if (downloadGen != m_downloadGeneration || m_state != State::Downloading)
+            return;
+        enqueueModelFiles(completedSizes);
     });
-    watcher->setFuture(QtConcurrent::run([dir, mmprojRel, mtpRel, expectedMmproj, expectedMtp, revision, installed]() {
-        const bool mmproj = !mmprojRel.isEmpty() && moduleAlreadyOnDisk(dir, mmprojRel, expectedMmproj, revision, installed, &ModelEntry::mmprojPath);
-        const bool mtp = !mtpRel.isEmpty() && moduleAlreadyOnDisk(dir, mtpRel, expectedMtp, revision, installed, &ModelEntry::draftPath);
-        return std::make_pair(mmproj, mtp);
+    watcher->setFuture(QtConcurrent::run([dir, revision, installed, checks]() {
+        QHash<QString, qint64> completed;
+        for (const PendingCheck &check : checks) {
+            const QString target = QDir(dir).filePath(check.leaf);
+            const QFileInfo fi(target);
+            if (!fi.exists())
+                continue;
+            bool valid = false;
+            if (check.moduleField) {
+                valid = moduleAlreadyOnDisk(dir, check.relPath, check.expectedSha, revision, installed, check.moduleField);
+            } else if (fi.size() > 0 && !check.expectedSha.isEmpty()) {
+                bool ok = false;
+                const QByteArray digest = sha256File(target, &ok);
+                valid = ok && QString::fromLatin1(digest) == check.expectedSha.toLower();
+            }
+            if (valid)
+                completed.insert(check.leaf, fi.size());
+            else
+                QFile::remove(target);
+        }
+        return completed;
     }));
 }
 
-void ModelInstallTransaction::enqueueModelFiles(bool mmprojOnDisk, bool mtpOnDisk)
+void ModelInstallTransaction::enqueueModelFiles(const QHash<QString, qint64> &completedSizes)
 {
     QSet<QString> leaves;
     for (const QString &path : std::as_const(m_pending.modelNames))
@@ -425,26 +520,44 @@ void ModelInstallTransaction::enqueueModelFiles(bool mmprojOnDisk, bool mtpOnDis
         setStatusMessage(tr("Repository contains identically named files in "
                             "different subdirectories; cannot install"));
         setState(State::Error);
+        releaseInstallLock();
         return;
     }
 
+    for (auto it = completedSizes.constBegin(); it != completedSizes.constEnd(); ++it)
+        m_group->addCompletedBytes(it.value());
+
     const QString repo = m_pending.repo;
     const QString rev = m_pending.revision;
+    int enqueued = 0;
     for (const QString &path : std::as_const(m_pending.modelNames)) {
+        if (completedSizes.contains(ModelCatalog::leafName(path)))
+            continue;
         enqueueFile(path, repo, rev);
+        ++enqueued;
         if (m_state != State::Downloading)
             return;
     }
-    if (m_state == State::Downloading && !m_pending.mmprojRel.isEmpty() && !mmprojOnDisk)
+    if (m_state == State::Downloading && !m_pending.mmprojRel.isEmpty() && !completedSizes.contains(ModelCatalog::leafName(m_pending.mmprojRel))) {
         enqueueFile(m_pending.mmprojRel, repo, rev);
-    if (m_state == State::Downloading && !m_pending.mtpRel.isEmpty() && !mtpOnDisk)
+        ++enqueued;
+    }
+    if (m_state == State::Downloading && !m_pending.mtpRel.isEmpty() && !completedSizes.contains(ModelCatalog::leafName(m_pending.mtpRel))) {
         enqueueFile(m_pending.mtpRel, m_pending.mtpRepo, m_pending.mtpRevision);
+        ++enqueued;
+    }
+
+    setProgress(m_group->progress());
+    setStatusMessage(downloadingStatusMessage());
+
+    if (enqueued == 0 && m_state == State::Downloading)
+        QMetaObject::invokeMethod(this, [this]() { maybeFinishDownloads(); }, Qt::QueuedConnection);
 }
 
 void ModelInstallTransaction::enqueueFile(const QString &repoPath, const QString &repo, const QString &commitSha)
 {
     const QString leaf = ModelCatalog::leafName(repoPath);
-    const QUrl url = ModelCatalog::resolveUrl(repo, commitSha, repoPath);
+    const QUrl url = ModelCatalog::resolveUrl(repo, commitSha, repoPath, m_hubBaseUrl);
     QString auth;
     const QString token = hubToken();
     if (!token.isEmpty())
@@ -522,7 +635,33 @@ bool ModelInstallTransaction::preservePendingFiles(QString *error)
         written.append(ModelCatalog::leafName(path));
     if (!m_pending.mmprojRel.isEmpty())
         written.append(ModelCatalog::leafName(m_pending.mmprojRel));
+    if (!m_pending.mtpRel.isEmpty())
+        written.append(ModelCatalog::leafName(m_pending.mtpRel));
     return preserveExistingFiles(m_pending.dir, m_staging->stagingPath(), written, error);
+}
+
+void ModelInstallTransaction::cleanupUnlistedStagingFiles() const
+{
+    if (!m_staging)
+        return;
+    QSet<QString> expectedLeaves;
+    for (const QString &path : std::as_const(m_pending.modelNames))
+        expectedLeaves.insert(ModelCatalog::leafName(path));
+    if (!m_pending.mmprojRel.isEmpty())
+        expectedLeaves.insert(ModelCatalog::leafName(m_pending.mmprojRel));
+    if (!m_pending.mtpRel.isEmpty())
+        expectedLeaves.insert(ModelCatalog::leafName(m_pending.mtpRel));
+
+    const QDir staging(m_staging->stagingPath());
+    const QFileInfoList entries = staging.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo &entry : entries) {
+        if (expectedLeaves.contains(entry.fileName()))
+            continue;
+        if (entry.isDir())
+            QDir(entry.absoluteFilePath()).removeRecursively();
+        else
+            QFile::remove(entry.absoluteFilePath());
+    }
 }
 
 bool ModelInstallTransaction::moduleAlreadyOnDisk(
@@ -559,10 +698,19 @@ void ModelInstallTransaction::maybeFinishDownloads()
     if (m_state != State::Downloading)
         return;
     if (m_group->failed()) {
-        setBusy(false);
-        setStatusMessage(tr("Download failed — check your connection and try again"));
-        setState(State::Error);
+        setProgress(m_group->progress());
         releaseInstallLock();
+        setCanResume(true);
+        const qint64 received = m_group->receivedBytes();
+        const qint64 total = m_group->totalBytes();
+        if (received > 0 && total > 0)
+            setStatusMessage(tr("Download interrupted (%1 / %2) — check your connection and click Resume to continue").arg(formatBytes(received), formatBytes(total)));
+        else if (!m_group->firstError().isEmpty())
+            setStatusMessage(tr("Download failed: %1").arg(m_group->firstError()));
+        else
+            setStatusMessage(tr("Download failed — check your connection and try again"));
+        setBusy(false);
+        setState(State::Error);
         return;
     }
     // The lock is held since beginDownload(); this is the terminal transition,
@@ -590,6 +738,12 @@ void ModelInstallTransaction::completeInstall()
         return;
     }
     if (!f.read(4).startsWith("GGUF")) {
+        if (m_staging) {
+            m_sessionStagingDirs.remove(m_staging->stagingPath());
+            m_staging->setKeepOnDestruct(false);
+            m_staging.reset();
+        }
+        setCanResume(false);
         setBusy(false);
         setStatusMessage(tr("File %1 is not a valid GGUF (missing magic)").arg(primary));
         setState(State::Error);
@@ -646,6 +800,7 @@ void ModelInstallTransaction::completeInstall()
     e.byteSize = total;
 
     if (m_staging) {
+        cleanupUnlistedStagingFiles();
         QString commitError;
         if (!preservePendingFiles(&commitError) || !m_staging->commit(&commitError)) {
             setBusy(false);
@@ -653,8 +808,10 @@ void ModelInstallTransaction::completeInstall()
             setState(State::Error);
             return;
         }
+        m_sessionStagingDirs.remove(m_installDir);
         m_staging.reset();
     }
+    setCanResume(false);
 
     const QString pendingModelsDir = QFileInfo(m_pending.dir).absolutePath();
     QString saveErr;
@@ -707,10 +864,18 @@ void ModelInstallTransaction::completeInstall()
 void ModelInstallTransaction::cancel()
 {
     ++m_prepareGeneration;
-    m_downloads->cancelAll(true);
-    m_staging.reset();
+    ++m_downloadGeneration;
+    if (m_downloads)
+        m_downloads->cancelAll(true);
+    if (m_staging) {
+        m_sessionStagingDirs.remove(m_staging->stagingPath());
+        m_staging->setKeepOnDestruct(false);
+        m_staging.reset();
+    }
     releaseInstallLock();
+    setCanResume(false);
     setBusy(false);
+    setProgress(0.0);
     setStatusMessage(tr("Download canceled"));
     setState(State::Idle);
 }

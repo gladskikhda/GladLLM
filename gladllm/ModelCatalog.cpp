@@ -191,9 +191,10 @@ QString ModelCatalog::encodePath(const QString &path)
     return QString::fromUtf8(QUrl::toPercentEncoding(path, QByteArrayLiteral("/")));
 }
 
-QUrl ModelCatalog::resolveUrl(const QString &repo, const QString &commitSha, const QString &path)
+QUrl ModelCatalog::resolveUrl(const QString &repo, const QString &commitSha, const QString &path, const QUrl &baseUrl)
 {
-    return QUrl(QStringLiteral("https://huggingface.co/%1/resolve/%2/%3").arg(encodePath(repo), encodePath(commitSha), encodePath(path)));
+    const QString origin = baseUrl.isValid() ? baseUrl.toString(QUrl::FullyEncoded) : QStringLiteral("https://huggingface.co");
+    return QUrl(origin + QStringLiteral("/%1/resolve/%2/%3").arg(encodePath(repo), encodePath(commitSha), encodePath(path)));
 }
 
 QString ModelCatalog::fetchHeadSha(QNetworkAccessManager *nam, const QString &repo, QString &error, const QByteArray &authorization, int timeoutMs, const QUrl &baseUrl)

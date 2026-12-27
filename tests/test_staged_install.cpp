@@ -100,6 +100,22 @@ private slots:
         QVERIFY2(!staged.commit(&error), "a second commit must be refused");
         QVERIFY(!error.isEmpty());
     }
+
+    void keepOnDestructPreservesStagingDirectory()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString staging = StagedInstall::stagingPathFor(dir.path(), QStringLiteral("model-keep"));
+        {
+            StagedInstall staged(staging, QDir(dir.path()).filePath(QStringLiteral("final")));
+            staged.setKeepOnDestruct(true);
+            QFile file(QDir(staging).filePath(QStringLiteral("model.gguf.part")));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("partial");
+            file.close();
+        }
+        QVERIFY2(QFileInfo::exists(QDir(staging).filePath(QStringLiteral("model.gguf.part"))), "keepOnDestruct must preserve staging contents");
+    }
 };
 
 QTEST_MAIN(TestStagedInstall)

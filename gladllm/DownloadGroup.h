@@ -19,9 +19,12 @@ public:
 
     void begin();
     void enqueue(const DownloadTask::Request &request);
+    void addCompletedBytes(qint64 bytes);
 
     bool failed() const { return m_failed; }
     QString firstError() const { return m_firstError; }
+    qint64 receivedBytes() const;
+    qint64 totalBytes() const;
     double progress() const;
 
 signals:
@@ -39,7 +42,8 @@ private:
     QList<QPointer<DownloadTask>> m_tasks;
     // The bytes of the tasks that are done: the manager may delete them, and
     // the progress of the group must not fall back when it does.
-    qint64 m_finishedBytes = 0;
+    qint64 m_settledReceivedBytes = 0;
+    qint64 m_settledTotalBytes = 0;
     int m_count = 0;
     int m_done = 0;
     bool m_failed = false;
