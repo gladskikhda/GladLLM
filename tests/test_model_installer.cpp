@@ -2276,6 +2276,66 @@ private slots:
         QCOMPARE(mi.stateInt(), int(ModelInstaller::State::Idle));
         QVERIFY(!QFileInfo::exists(stagingDir));
     }
+
+    void switchingFromVisionToTextModelClearsProjectorPath()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const QString modelsDir = QDir(root.path()).filePath(QStringLiteral("models"));
+        const QString visionDir = QDir(modelsDir).filePath(QStringLiteral("IndexTeam__Index-Translate-2B-GGUF"));
+        const QString textDir = QDir(modelsDir).filePath(QStringLiteral("tencent__Hy-MT3-7B-GGUF"));
+        QVERIFY(QDir().mkpath(visionDir));
+        QVERIFY(QDir().mkpath(textDir));
+
+        ModelEntry vision;
+        vision.id = QStringLiteral("index-translate-2b");
+        vision.title = QStringLiteral("Index-Translate-2B");
+        vision.repo = QStringLiteral("IndexTeam/Index-Translate-2B-GGUF");
+        vision.dir = visionDir;
+        vision.modelPath = writeGguf(visionDir, QStringLiteral("Index-Translate-2B.Q4_K_M.gguf"));
+        vision.mmprojPath = writeGguf(visionDir, QStringLiteral("Index-Translate-2B.mmproj-Q8_0.gguf"));
+        vision.origin = ModelOrigin::Managed;
+        vision.quantization = QStringLiteral("Q4_K_M");
+        vision.tasks = {QStringLiteral("translate")};
+
+        ModelEntry text;
+        text.id = QStringLiteral("hy-mt3-7b");
+        text.title = QStringLiteral("Hy-MT3-7B");
+        text.repo = QStringLiteral("tencent/Hy-MT3-7B-GGUF");
+        text.dir = textDir;
+        text.modelPath = writeGguf(textDir, QStringLiteral("Hy-MT3-7B-Q4_K_M.gguf"));
+        text.mmprojPath.clear();
+        text.origin = ModelOrigin::Managed;
+        text.quantization = QStringLiteral("Q4_K_M");
+        text.tasks = {QStringLiteral("translate")};
+
+        TaskRegistry tasks;
+        tasks.registerTask(QStringLiteral("translate"), QStringLiteral("Translation"));
+        tasks.setDefaultTask(QStringLiteral("translate"));
+
+        QString err;
+        QVERIFY2(ModelRegistry::save(tasks, modelsDir, {vision, text}, err), qPrintable(err));
+
+        ModelTestSettings settings;
+        pointAtTempDir(settings, root.path());
+        KnownModels models;
+        LaunchProfileStore launchProfiles(settings, models);
+        InstalledState installed(settings);
+        RuntimeController runtime(settings, launchProfiles, tasks, models);
+        ModelInstaller installer(settings, runtime, installed, tasks, models);
+
+        QVERIFY(installer.setActiveModel(0, QStringLiteral("translate")).isEmpty());
+        QCOMPARE(settings.modelPathForTask(QStringLiteral("translate")), vision.modelPath);
+        QCOMPARE(settings.projectorPathForTask(QStringLiteral("translate")), vision.mmprojPath);
+
+        QVERIFY(installer.setActiveModel(1, QStringLiteral("translate")).isEmpty());
+        QCOMPARE(settings.modelPathForTask(QStringLiteral("translate")), text.modelPath);
+        QVERIFY(settings.projectorPathForTask(QStringLiteral("translate")).isEmpty());
+
+        QVERIFY(installer.setActiveModel(0, QStringLiteral("translate")).isEmpty());
+        QCOMPARE(settings.modelPathForTask(QStringLiteral("translate")), vision.modelPath);
+        QCOMPARE(settings.projectorPathForTask(QStringLiteral("translate")), vision.mmprojPath);
+    }
 };
 
 QTEST_MAIN(TestModelInstaller)

@@ -288,8 +288,7 @@ QString ModelInstaller::setActiveModel(int index, const QString &role)
 
     const QString task = role.isEmpty() ? m_tasks.defaultTask() : role;
     m_settings.setModelPathForTask(task, e.modelPath);
-    if (!e.mmprojPath.isEmpty())
-        m_settings.setProjectorPathForTask(task, e.mmprojPath);
+    m_settings.setProjectorPathForTask(task, e.mmprojPath);
     m_settings.setDraftPathForTask(task, e.draftPath);
     m_settings.activateRepository(e.repo, task);
     m_settings.save();

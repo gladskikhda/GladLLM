@@ -848,8 +848,7 @@ void ModelInstallTransaction::completeInstall()
     // registry unassigned, the task window decides what uses it.
     if (!m_pendingRole.isEmpty()) {
         m_settings.setModelPathForTask(m_pendingRole, e.modelPath);
-        if (!e.mmprojPath.isEmpty())
-            m_settings.setProjectorPathForTask(m_pendingRole, e.mmprojPath);
+        m_settings.setProjectorPathForTask(m_pendingRole, e.mmprojPath);
         m_settings.setDraftPathForTask(m_pendingRole, e.draftPath);
         m_settings.activateRepository(m_pending.repo, m_pendingRole);
     }
