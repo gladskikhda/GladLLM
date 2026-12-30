@@ -87,6 +87,7 @@ private:
         QStringList modelNames;              // repo-relative model file paths (all parts)
         QHash<QString, QString> fileSha256;  // preset-pinned digest per file name (lowercased)
         QList<HfFile> files;                 // full candidate file list for the repo
+        QList<HfFile> mtpFiles;              // candidate file list for the draft repo
     };
 
     void setState(State next);
@@ -100,8 +101,8 @@ private:
     void onPrepareDone(const InstallPlan &p, const QString &err);
     void beginDownload();
     void enqueueModelFiles(const QHash<QString, qint64> &completedSizes, const QString &token);
-    void enqueueFile(const QString &repoPath, const QString &repo, const QString &commitSha, const QString &token);
-    QString expectedShaFor(const QString &repoPath) const;
+    void enqueueFile(const QString &repoPath, const QString &repo, const QString &commitSha, const QString &token, bool isMtp = false);
+    QString expectedShaFor(const QString &repoPath, bool isMtp = false) const;
     bool preservePendingFiles(QString *error, QStringList *movedFiles = nullptr);
     void cleanupUnlistedStagingFiles() const;
     void cleanupSessionStaging();

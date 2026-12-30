@@ -50,8 +50,13 @@ void ModelInstallTransaction::selectModelFiles(const QList<HfFile> &tree, const 
     modelPaths->clear();
     mmprojRel.clear();
 
-    QStringList singles;                                    // repo-relative paths
-    QHash<QString, std::pair<QStringList, qint64>> groups;  // key -> (paths,size)
+    QStringList singles;  // repo-relative paths
+    struct SplitGroup {
+        QStringList paths;
+        QSet<int> seenIndices;
+        qint64 totalSize = 0;
+    };
+    QHash<QString, SplitGroup> groups;  // key -> split set
     QStringList projectors;
     QHash<QString, qint64> sizeByPath;
 
@@ -59,7 +64,7 @@ void ModelInstallTransaction::selectModelFiles(const QList<HfFile> &tree, const 
         if (f.isDir)
             continue;
         const ModelFileKind kind = ModelCatalog::fileKind(f.name);
-        if (kind == ModelFileKind::NotModel)
+        if (kind == ModelFileKind::NotModel || kind == ModelFileKind::Draft)
             continue;
         if (kind == ModelFileKind::Vision) {
             projectors.append(f.path);
@@ -69,15 +74,28 @@ void ModelInstallTransaction::selectModelFiles(const QList<HfFile> &tree, const 
         QString base;
         int idx = 0, cnt = 0;
         if (ModelCatalog::splitMultiPart(f.name, &base, &idx, &cnt)) {
+            if (cnt <= 0 || idx < 1 || idx > cnt)
+                continue;
             const QString key = base + QStringLiteral("::") + QString::number(cnt);
-            groups[key].first.append(f.path);
-            groups[key].second += f.size;
+            SplitGroup &g = groups[key];
+            if (g.seenIndices.contains(idx))
+                continue;
+            g.seenIndices.insert(idx);
+            g.paths.append(f.path);
+            g.totalSize += f.size;
         } else {
             singles.append(f.path);
         }
     }
-    for (auto it = groups.begin(); it != groups.end(); ++it)
-        std::sort(it.value().first.begin(), it.value().first.end(), &ModelCatalog::splitAscending);
+    for (auto it = groups.begin(); it != groups.end();) {
+        const int expected = it.key().section(QStringLiteral("::"), -1).toInt();
+        if (it.value().seenIndices.size() != expected) {
+            it = groups.erase(it);
+            continue;
+        }
+        std::sort(it.value().paths.begin(), it.value().paths.end(), &ModelCatalog::splitAscending);
+        ++it;
+    }
 
     if (mmprojRel.isEmpty()) {
         for (const QString &p : projectors) {
@@ -96,7 +114,7 @@ void ModelInstallTransaction::selectModelFiles(const QList<HfFile> &tree, const 
         if (ModelCatalog::splitMultiPart(prefer, &base, &idx, &cnt)) {
             const QString key = base + QStringLiteral("::") + QString::number(cnt);
             if (groups.contains(key))
-                *modelPaths = groups.value(key).first;
+                *modelPaths = groups.value(key).paths;
         } else {
             for (const QString &p : singles) {
                 if (ModelCatalog::leafName(p) == prefer) {
@@ -122,8 +140,8 @@ void ModelInstallTransaction::selectModelFiles(const QList<HfFile> &tree, const 
     QString largestGroup;
     qint64 groupBest = -1;
     for (auto it = groups.constBegin(); it != groups.constEnd(); ++it) {
-        if (it.value().second > groupBest || (it.value().second == groupBest && it.key() < largestGroup)) {
-            groupBest = it.value().second;
+        if (it.value().totalSize > groupBest || (it.value().totalSize == groupBest && it.key() < largestGroup)) {
+            groupBest = it.value().totalSize;
             largestGroup = it.key();
         }
     }
@@ -132,7 +150,7 @@ void ModelInstallTransaction::selectModelFiles(const QList<HfFile> &tree, const 
         return;
 
     if (groupBest > largestSize)
-        *modelPaths = groups.value(largestGroup).first;
+        *modelPaths = groups.value(largestGroup).paths;
     else
         *modelPaths = {largestSingle};
 }
@@ -342,6 +360,7 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
             QString mtpRel;
             QString mtpRepo;
             QString mtpRevision;
+            QList<HfFile> mtpTree;
             if (!preset.mtp.isEmpty()) {
                 mtpRepo = preset.mtpRepo.isEmpty() ? repo : preset.mtpRepo;
                 if (!preset.mtpRevision.isEmpty()) {
@@ -353,7 +372,7 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
                     if (mtpRevision.isEmpty())
                         return {InstallPlan{}, err.isEmpty() ? QObject::tr("Could not resolve repository %1").arg(mtpRepo) : err};
                 }
-                const QList<HfFile> mtpTree = mtpRepo == repo ? tree : ModelCatalog::fetchTree(nullptr, mtpRepo, mtpRevision, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
+                mtpTree = mtpRepo == repo ? tree : ModelCatalog::fetchTree(nullptr, mtpRepo, mtpRevision, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
                 if (mtpTree.isEmpty())
                     return {InstallPlan{}, err.isEmpty() ? QObject::tr("No files found in %1").arg(mtpRepo) : err};
                 const QString wantLeaf = ModelCatalog::leafName(preset.mtp);
@@ -383,6 +402,7 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
             p.modelNames = modelNames;
             p.fileSha256 = preset.sha256;
             p.files = tree;
+            p.mtpFiles = mtpTree;
             return {std::move(p), QString()};
         });
 
@@ -488,7 +508,7 @@ void ModelInstallTransaction::beginDownload()
     if (!m_pending.mmprojRel.isEmpty())
         checks.append({m_pending.mmprojRel, ModelCatalog::leafName(m_pending.mmprojRel), expectedShaFor(m_pending.mmprojRel), &ModelEntry::mmprojPath});
     if (!m_pending.mtpRel.isEmpty())
-        checks.append({m_pending.mtpRel, ModelCatalog::leafName(m_pending.mtpRel), expectedShaFor(m_pending.mtpRel), &ModelEntry::draftPath});
+        checks.append({m_pending.mtpRel, ModelCatalog::leafName(m_pending.mtpRel), expectedShaFor(m_pending.mtpRel, true), &ModelEntry::draftPath});
 
     const SecretValue secret = readHubToken();
     if (isSecretBlocked(secret.status)) {
@@ -571,7 +591,7 @@ void ModelInstallTransaction::enqueueModelFiles(const QHash<QString, qint64> &co
         ++enqueued;
     }
     if (m_state == State::Downloading && !m_pending.mtpRel.isEmpty() && !completedSizes.contains(ModelCatalog::leafName(m_pending.mtpRel))) {
-        enqueueFile(m_pending.mtpRel, m_pending.mtpRepo, m_pending.mtpRevision, token);
+        enqueueFile(m_pending.mtpRel, m_pending.mtpRepo, m_pending.mtpRevision, token, true);
         ++enqueued;
     }
 
@@ -582,7 +602,7 @@ void ModelInstallTransaction::enqueueModelFiles(const QHash<QString, qint64> &co
         QMetaObject::invokeMethod(this, [this]() { maybeFinishDownloads(); }, Qt::QueuedConnection);
 }
 
-void ModelInstallTransaction::enqueueFile(const QString &repoPath, const QString &repo, const QString &commitSha, const QString &token)
+void ModelInstallTransaction::enqueueFile(const QString &repoPath, const QString &repo, const QString &commitSha, const QString &token, bool isMtp)
 {
     const QString leaf = ModelCatalog::leafName(repoPath);
     const QUrl url = ModelCatalog::resolveUrl(repo, commitSha, repoPath, m_hubBaseUrl);
@@ -594,20 +614,21 @@ void ModelInstallTransaction::enqueueFile(const QString &repoPath, const QString
     req.url = url;
     req.targetDir = m_installDir;  // the staging directory; published on commit
     req.fileName = leaf;
-    req.sha256 = expectedShaFor(repoPath);
+    req.sha256 = expectedShaFor(repoPath, isMtp);
     req.authorization = auth;
     req.requireSha256 = true;  // ADR 272: the same rule the runtime downloads follow (ADR 236)
 
     m_group->enqueue(req);
 }
 
-QString ModelInstallTransaction::expectedShaFor(const QString &repoPath) const
+QString ModelInstallTransaction::expectedShaFor(const QString &repoPath, bool isMtp) const
 {
     const QString leaf = ModelCatalog::leafName(repoPath);
     const QString pinned = m_pending.fileSha256.value(leaf.toLower());
     if (!pinned.isEmpty())
         return pinned;
-    for (const HfFile &hf : std::as_const(m_pending.files)) {
+    const QList<HfFile> &candidates = (isMtp && !m_pending.mtpFiles.isEmpty()) ? m_pending.mtpFiles : m_pending.files;
+    for (const HfFile &hf : candidates) {
         if (hf.path == repoPath)
             return hf.lfsOid;
     }

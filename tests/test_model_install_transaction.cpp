@@ -127,9 +127,13 @@ private:
             if (l.toLower().startsWith("range:"))
                 range = QString::fromLatin1(l.mid(6).trimmed());
         }
-        if (path == QStringLiteral("/api/models/%1/tree/%2").arg(treeRepo, revision)) {
+        if (path.startsWith(QStringLiteral("/api/models/")) && path.contains(QStringLiteral("/tree/"))) {
+            const QString rest = path.mid(12);
+            const int treeIdx = rest.indexOf(QStringLiteral("/tree/"));
+            const QString repo = rest.left(treeIdx);
+            const QString rev = rest.mid(treeIdx + 6);
             QJsonArray arr;
-            const QString prefix = QStringLiteral("/%1/resolve/%2/").arg(treeRepo, revision);
+            const QString prefix = QStringLiteral("/%1/resolve/%2/").arg(repo, rev);
             for (auto it = files.constBegin(); it != files.constEnd(); ++it) {
                 if (!it.key().startsWith(prefix))
                     continue;
@@ -630,6 +634,73 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::Error), 5000);
         QCOMPARE(tx.statusMessage(), QStringLiteral("Keychain refused token"));
         QVERIFY(hub.requestedPaths.isEmpty());
+    }
+
+    void selectSkipsDraftFilesAndIncompleteSplitSets()
+    {
+        const QList<HfFile> draftTree = {
+            file(QStringLiteral("m/model-DSpark-F16.gguf"), 500),
+            file(QStringLiteral("m/model-Q4_K_M.gguf"), 100),
+        };
+        QStringList models;
+        QString mmproj;
+        ModelInstallTransaction::selectModelFiles(draftTree, QString(), QString(), &models, mmproj);
+        QCOMPARE(models, QStringList{QStringLiteral("m/model-Q4_K_M.gguf")});
+
+        const QList<HfFile> incompleteSplit = {
+            file(QStringLiteral("m/big-00001-of-00003.gguf"), 300),
+            file(QStringLiteral("m/big-00003-of-00003.gguf"), 300),
+            file(QStringLiteral("m/complete-Q4_K_M.gguf"), 100),
+        };
+        ModelInstallTransaction::selectModelFiles(incompleteSplit, QStringLiteral("big-00001-of-00003.gguf"), QString(), &models, mmproj);
+        QCOMPARE(models, QStringList{QStringLiteral("m/complete-Q4_K_M.gguf")});
+
+        ModelInstallTransaction::selectModelFiles(incompleteSplit, QString(), QString(), &models, mmproj);
+        QCOMPARE(models, QStringList{QStringLiteral("m/complete-Q4_K_M.gguf")});
+    }
+
+    void crossRepoMtpResolvesShaFromMtpTree()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        FakeRuntimeSettings settings;
+        settings.runtimeRootDir_ = temp.filePath(QStringLiteral("runtime"));
+        settings.runtimeModelsDir_ = temp.filePath(QStringLiteral("models"));
+        InstalledState installed(settings);
+        TaskRegistry tasks;
+        tasks.registerTask(QStringLiteral("translate"), QStringLiteral("Translate"));
+        tasks.setDefaultTask(QStringLiteral("translate"));
+        KnownModels models;
+
+        const QByteArray modelData = fakeGguf(4096, 'M');
+        const QByteArray draftData = fakeGguf(1024, 'D');
+        MockHubServer hub;
+        hub.files.insert(QStringLiteral("/org/main/resolve/revMain/model-Q4_K_M.gguf"), modelData);
+        hub.files.insert(QStringLiteral("/org/draft/resolve/revDraft/draft-DSpark-F16.gguf"), draftData);
+        QVERIFY(hub.start());
+
+        ModelInstallTransaction tx(settings, installed, models, tasks);
+        tx.setHubBaseUrl(hub.baseUrl());
+        tx.setRetryDelaysMs({});
+
+        ModelPreset preset;
+        preset.id = QStringLiteral("mtp-test");
+        preset.repo = QStringLiteral("org/main");
+        preset.revision = QStringLiteral("revMain");
+        preset.model = QStringLiteral("model-Q4_K_M.gguf");
+        preset.mtp = QStringLiteral("draft-DSpark-F16.gguf");
+        preset.mtpRepo = QStringLiteral("org/draft");
+        preset.mtpRevision = QStringLiteral("revDraft");
+        preset.title = QStringLiteral("Cross Repo MTP");
+
+        tx.prepare(preset, QStringLiteral("translate"));
+        QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::ReadyToDownload), 5000);
+        tx.installPrepared();
+        QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::Idle), 5000);
+
+        const QString finalDir = QDir(settings.runtimeModelsDir()).filePath(QStringLiteral("org__main"));
+        QVERIFY(QFileInfo::exists(QDir(finalDir).filePath(QStringLiteral("model-Q4_K_M.gguf"))));
+        QVERIFY(QFileInfo::exists(QDir(finalDir).filePath(QStringLiteral("draft-DSpark-F16.gguf"))));
     }
 };
 
