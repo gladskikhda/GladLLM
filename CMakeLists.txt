@@ -98,6 +98,7 @@ set(GLADLLM_PUBLIC_HEADERS
     gladllm/ModelQuantModel.h
     gladllm/ModelRegistry.h
     gladllm/ModuleResources.h
+    gladllm/OpenAiStream.h
     gladllm/ProcessGuard.h
     gladllm/ProfileStorage.h
     gladllm/ProfileStore.h
@@ -160,6 +161,7 @@ qt_add_library(gladllm STATIC
     gladllm/ModelQuantModel.cpp
     gladllm/ModelRegistry.cpp
     gladllm/ModuleResources.cpp
+    gladllm/OpenAiStream.cpp
     gladllm/ProfileStorage.cpp
     gladllm/ReleaseCatalog.cpp
     gladllm/RequestParametersModel.cpp

@@ -214,6 +214,10 @@ gladllm_add_test(NAME test_gladllm_think_tag_filter
     SOURCES test_think_tag_filter.cpp
 )
 
+gladllm_add_test(NAME test_gladllm_openai_stream
+    SOURCES test_openai_stream.cpp
+)
+
 # A test without an explicit TIMEOUT gets 300 s and a headless platform, so a
 # hang fails the run instead of blocking ctest forever. An explicit entry wins:
 # the loop only appends a platform that is not set yet.
