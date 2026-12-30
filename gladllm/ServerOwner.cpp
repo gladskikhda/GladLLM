@@ -41,8 +41,10 @@ bool ServerOwner::isOrphan(const ServerOwnerRecord &record)
 {
     if (!record.isValid())
         return false;
-    // Our own server: not an orphan.
+    // Our own server or another live instance's server: not an orphan.
     if (record.parentPid == ProcessGuard::currentPid())
+        return false;
+    if (record.parentPid > 0 && ProcessGuard::isProcessAlive(record.parentPid))
         return false;
     if (!ProcessGuard::isProcessAlive(record.pid))
         return false;
@@ -53,7 +55,9 @@ bool ServerOwner::isOrphan(const ServerOwnerRecord &record)
         // links), so compare the resolved paths and fall back to the file name.
         const QFileInfo live(image);
         const QFileInfo recorded(record.program);
-        if (live.canonicalFilePath() == recorded.canonicalFilePath())
+        const QString liveCanon = live.canonicalFilePath();
+        const QString recordedCanon = recorded.canonicalFilePath();
+        if (!liveCanon.isEmpty() && liveCanon == recordedCanon)
             return true;
         return live.fileName() == recorded.fileName();
     }

@@ -158,6 +158,14 @@ QString RuntimeController::orphanInfo() const
 
 void RuntimeController::scanForOrphanedServer()
 {
+    if (m_lockedOut) {
+        if (m_orphan.isValid()) {
+            m_orphan = ServerOwnerRecord{};
+            emit orphanChanged();
+        }
+        return;
+    }
+
     const RuntimePaths paths = m_installedState ? m_installedState->paths() : currentPaths();
     const QString ownerPath = QDir(paths.runtimeDir()).filePath(QStringLiteral("owner.json"));
     m_orphanJsonPath = ownerPath;
@@ -175,6 +183,8 @@ void RuntimeController::scanForOrphanedServer()
 
 QString RuntimeController::terminateOrphan()
 {
+    if (m_lockedOut)
+        return tr("Another %1 instance owns the runtime.").arg(applicationName());
     if (!m_orphan.isValid())
         return tr("No orphaned server to terminate");
     if (!ServerOwner::isOrphan(m_orphan))
@@ -197,10 +207,17 @@ void RuntimeController::setSingleInstanceHeld(bool held)
     if (m_lockedOut == held)
         return;
     m_lockedOut = held;
-    if (held)
+    if (held) {
+        if (m_orphan.isValid()) {
+            m_orphan = ServerOwnerRecord{};
+            emit orphanChanged();
+        }
         setStatusMessage(tr("Another %1 instance is already running; "
                             "local server operations are disabled.")
                              .arg(applicationName()));
+    } else {
+        scanForOrphanedServer();
+    }
     emit lockedOutChanged();
 }
 

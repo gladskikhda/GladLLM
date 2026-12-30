@@ -1,5 +1,7 @@
 #include <windows.h>
 
+#include <limits>
+
 #include <QCoreApplication>
 #include <QDebug>
 #include <QProcess>
@@ -52,7 +54,7 @@ qint64 ProcessGuard::currentPid()
 
 bool ProcessGuard::isProcessAlive(qint64 pid)
 {
-    if (pid <= 0)
+    if (pid <= 0 || pid > static_cast<qint64>((std::numeric_limits<DWORD>::max)()))
         return false;
     HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
     if (!process)
@@ -65,7 +67,7 @@ bool ProcessGuard::isProcessAlive(qint64 pid)
 
 QString ProcessGuard::processImagePath(qint64 pid)
 {
-    if (pid <= 0)
+    if (pid <= 0 || pid > static_cast<qint64>((std::numeric_limits<DWORD>::max)()))
         return {};
     HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
     if (!process)
@@ -81,7 +83,7 @@ QString ProcessGuard::processImagePath(qint64 pid)
 
 bool ProcessGuard::terminateProcess(qint64 pid)
 {
-    if (pid <= 0)
+    if (pid <= 0 || pid > static_cast<qint64>((std::numeric_limits<DWORD>::max)()))
         return false;
     HANDLE process = ::OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
     if (!process)

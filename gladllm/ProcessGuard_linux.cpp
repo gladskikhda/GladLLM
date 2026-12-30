@@ -1,4 +1,5 @@
 #include <csignal>
+#include <limits>
 #include <sys/prctl.h>
 
 #include <QCoreApplication>
@@ -26,7 +27,7 @@ qint64 ProcessGuard::currentPid()
 
 bool ProcessGuard::isProcessAlive(qint64 pid)
 {
-    if (pid <= 0)
+    if (pid <= 0 || pid > static_cast<qint64>((std::numeric_limits<pid_t>::max)()))
         return false;
     // Signal 0 performs the permission/existence check without delivering.
     return ::kill(static_cast<pid_t>(pid), 0) == 0;
@@ -34,7 +35,7 @@ bool ProcessGuard::isProcessAlive(qint64 pid)
 
 QString ProcessGuard::processImagePath(qint64 pid)
 {
-    if (pid <= 0)
+    if (pid <= 0 || pid > static_cast<qint64>((std::numeric_limits<pid_t>::max)()))
         return {};
     const QString link = QStringLiteral("/proc/%1/exe").arg(pid);
     const QFileInfo info(link);
@@ -44,7 +45,7 @@ QString ProcessGuard::processImagePath(qint64 pid)
 
 bool ProcessGuard::terminateProcess(qint64 pid)
 {
-    if (pid <= 0)
+    if (pid <= 0 || pid > static_cast<qint64>((std::numeric_limits<pid_t>::max)()))
         return false;
     return ::kill(static_cast<pid_t>(pid), SIGTERM) == 0;
 }

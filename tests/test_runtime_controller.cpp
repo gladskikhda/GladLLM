@@ -2287,6 +2287,21 @@ private slots:
         QVERIFY(!runtime.serverPathValid());
         QVERIFY(!runtime.configValid());
     }
+
+    void terminateOrphanRefusesWhenLockedOut()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ControllerSettings store;
+        store.setRuntimeRootDir(dir.filePath(QStringLiteral("runtime")));
+        store.setRuntimeModelsDir(dir.filePath(QStringLiteral("models")));
+
+        TestLaunchProfiles launchProfiles(store, writeTestLaunchCatalog(dir));
+        TestController runtime(store, launchProfiles);
+        runtime.setSingleInstanceHeld(true);
+        const QString err = runtime.terminateOrphan();
+        QVERIFY2(err.contains(QStringLiteral("owns the runtime")), qPrintable(err));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestRuntimeController)

@@ -6,6 +6,7 @@
 #if defined(Q_OS_MACOS)
 #include <csignal>
 #include <libproc.h>
+#include <limits>
 #include <unistd.h>
 #endif
 
@@ -30,7 +31,7 @@ qint64 ProcessGuard::currentPid()
 
 bool ProcessGuard::isProcessAlive(qint64 pid)
 {
-    if (pid <= 0)
+    if (pid <= 0 || pid > static_cast<qint64>((std::numeric_limits<pid_t>::max)()))
         return false;
     // Signal 0 performs the permission/existence check without delivering.
     return ::kill(static_cast<pid_t>(pid), 0) == 0;
@@ -38,7 +39,7 @@ bool ProcessGuard::isProcessAlive(qint64 pid)
 
 QString ProcessGuard::processImagePath(qint64 pid)
 {
-    if (pid <= 0)
+    if (pid <= 0 || pid > static_cast<qint64>((std::numeric_limits<pid_t>::max)()) || pid > static_cast<qint64>((std::numeric_limits<int>::max)()))
         return {};
     char buffer[PROC_PIDPATHINFO_MAXSIZE] = {};
     const int length = ::proc_pidpath(static_cast<int>(pid), buffer, sizeof(buffer));
@@ -49,7 +50,7 @@ QString ProcessGuard::processImagePath(qint64 pid)
 
 bool ProcessGuard::terminateProcess(qint64 pid)
 {
-    if (pid <= 0)
+    if (pid <= 0 || pid > static_cast<qint64>((std::numeric_limits<pid_t>::max)()))
         return false;
     return ::kill(static_cast<pid_t>(pid), SIGTERM) == 0;
 }

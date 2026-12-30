@@ -5,11 +5,13 @@
 
 #include "gladllm/LaunchProfile.h"
 #include "gladllm/LlamaServerProcess.h"
+#include "gladllm/ProcessGuard.h"
 #include "gladllm/RuntimeState.h"
 #include "gladllm/ServerOwner.h"
 
 using gladllm::LaunchProfile;
 using gladllm::LlamaServerProcess;
+using gladllm::ProcessGuard;
 using gladllm::RuntimeState;
 using gladllm::ServerOwner;
 using gladllm::ServerOwnerRecord;
@@ -38,6 +40,8 @@ private slots:
     void tokenDiffersBetweenStarts();
     void ownerJsonCarriesTheToken();
     void reservedArgNamesIncludeApikey();
+    void processGuardRejectsOutOfRangePids();
+    void serverOwnerIgnoresLiveParentAndEmptyCanonicalPaths();
 };
 
 // Helper that builds a server pointed at the mock binary. Timers/network need
@@ -330,6 +334,55 @@ void TestServerProcess::ownerJsonCarriesTheToken()
 void TestServerProcess::reservedArgNamesIncludeApikey()
 {
     QVERIFY(LaunchProfile::reservedArgNames().contains(QStringLiteral("api-key")));
+}
+
+void TestServerProcess::processGuardRejectsOutOfRangePids()
+{
+    QVERIFY(!ProcessGuard::isProcessAlive(0xFFFFFFFFLL));
+    QVERIFY(!ProcessGuard::terminateProcess(0xFFFFFFFFLL));
+    QVERIFY(ProcessGuard::processImagePath(0xFFFFFFFFLL).isEmpty());
+    QVERIFY(!ProcessGuard::isProcessAlive(0x100000000LL));
+    QVERIFY(!ProcessGuard::terminateProcess(0x100000000LL));
+}
+
+void TestServerProcess::serverOwnerIgnoresLiveParentAndEmptyCanonicalPaths()
+{
+    QTemporaryDir dir;
+    QString logFile;
+    const QString parentOwnerPath = dir.filePath(QStringLiteral("parent-owner.json"));
+    QScopedPointer<LlamaServerProcess> parent(makeServer({}, 60000, false, dir, logFile, parentOwnerPath));
+    QVERIFY(parent->start().isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(parent->state() == RuntimeState::Ready, 12000);
+
+    QString childLog;
+    const QString childOwnerPath = dir.filePath(QStringLiteral("child-owner.json"));
+    QScopedPointer<LlamaServerProcess> child(makeServer({}, 60000, false, dir, childLog, childOwnerPath));
+    QVERIFY(child->start().isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(child->state() == RuntimeState::Ready, 12000);
+
+    const ServerOwnerRecord parentRec = ServerOwner::read(parentOwnerPath);
+    const ServerOwnerRecord childRec = ServerOwner::read(childOwnerPath);
+    QVERIFY(parentRec.isValid() && childRec.isValid());
+
+    ServerOwnerRecord liveParent;
+    liveParent.pid = childRec.pid;
+    liveParent.parentPid = parentRec.pid;
+    liveParent.port = child->resolvedPort();
+    liveParent.program = QString::fromUtf8(GLADLLM_MOCK_SERVER);
+    QVERIFY(liveParent.isValid());
+    QVERIFY(!ServerOwner::isOrphan(liveParent));
+
+    ServerOwnerRecord missingPaths;
+    missingPaths.pid = childRec.pid;
+    missingPaths.parentPid = 0;
+    missingPaths.port = child->resolvedPort();
+    missingPaths.program = QStringLiteral("/nonexistent/other-binary");
+    QVERIFY(!ServerOwner::isOrphan(missingPaths));
+
+    child->stop();
+    parent->stop();
+    QTRY_COMPARE_WITH_TIMEOUT(int(child->state()), int(RuntimeState::Stopped), 8000);
+    QTRY_COMPARE_WITH_TIMEOUT(int(parent->state()), int(RuntimeState::Stopped), 8000);
 }
 
 QTEST_MAIN(TestServerProcess)
