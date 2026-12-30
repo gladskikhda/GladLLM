@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 option(GLADLLM_WITH_SECRETS "Build OS secret store backend" ON)
 option(GLADLLM_WITH_GUI "Build Qt6::Gui-dependent helpers (LogDocumentSync, RuntimeLog, QDesktopServices)" ON)
+option(GLADLLM_WITH_QML "Build optional Qt6::Qml foreign type registrations (GladLLM::qml)" OFF)
 
 set(_gladllm_is_top_level FALSE)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -32,6 +33,9 @@ if(_gladllm_is_top_level)
     set(GLADLLM_QT_COMPONENTS Core Network Concurrent)
     if(GLADLLM_WITH_GUI)
         list(APPEND GLADLLM_QT_COMPONENTS Gui)
+    endif()
+    if(GLADLLM_WITH_QML)
+        list(APPEND GLADLLM_QT_COMPONENTS Qml)
     endif()
     if(GLADLLM_BUILD_TESTS)
         list(APPEND GLADLLM_QT_COMPONENTS Test Qml)
@@ -280,6 +284,25 @@ if(TARGET Qt6::lrelease)
     target_compile_definitions(gladllm PRIVATE GLADLLM_HAVE_TRANSLATIONS)
 endif()
 
+if(GLADLLM_WITH_QML)
+    if(NOT TARGET Qt6::Qml)
+        find_package(Qt6 6.10 REQUIRED COMPONENTS Qml)
+    endif()
+    qt_add_qml_module(gladllm_qml
+        URI GladLLM.Qml
+        VERSION 1.0
+        STATIC
+        OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/GladLLM/Qml"
+        OUTPUT_TARGETS _gladllm_qml_resource_targets
+        SOURCES
+            gladllm/qml/GladLlmQmlTypes.h
+    )
+    add_library(GladLLM::qml ALIAS gladllm_qml)
+    target_include_directories(gladllm_qml PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/gladllm/qml")
+    target_link_libraries(gladllm_qml PUBLIC gladllm Qt6::Qml)
+    set_target_properties(gladllm_qml PROPERTIES AUTOMOC ON)
+endif()
+
 if(GLADLLM_INSTALL)
     include(GNUInstallDirs)
     include(CMakePackageConfigHelpers)
@@ -291,6 +314,18 @@ if(GLADLLM_INSTALL)
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         OBJECTS DESTINATION ${CMAKE_INSTALL_LIBDIR}/objects
     )
+    if(GLADLLM_WITH_QML)
+        install(TARGETS gladllm_qml gladllm_qmlplugin ${_gladllm_qml_resource_targets}
+            EXPORT GladLLMTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+            OBJECTS DESTINATION ${CMAKE_INSTALL_LIBDIR}/objects
+        )
+        install(FILES gladllm/qml/GladLlmQmlTypes.h
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gladllm/qml
+        )
+    endif()
     install(FILES ${GLADLLM_PUBLIC_HEADERS}
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gladllm
     )

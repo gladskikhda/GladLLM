@@ -218,6 +218,13 @@ gladllm_add_test(NAME test_gladllm_openai_stream
     SOURCES test_openai_stream.cpp
 )
 
+if(GLADLLM_WITH_QML)
+    gladllm_add_test(NAME test_gladllm_qml_types
+        SOURCES test_qml_types.cpp
+        LIBS gladllm_qml gladllm_qmlplugin Qt6::Qml
+    )
+endif()
+
 # A test without an explicit TIMEOUT gets 300 s and a headless platform, so a
 # hang fails the run instead of blocking ctest forever. An explicit entry wins:
 # the loop only appends a platform that is not set yet.
