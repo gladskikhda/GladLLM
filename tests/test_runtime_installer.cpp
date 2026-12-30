@@ -569,6 +569,37 @@ private slots:
         model.settingsChanged();
         QCOMPARE(model.data(row, InstalledBuildsModel::DisplayBuildRole).toString(), QStringLiteral("v1.0.0 (b12359)"));
     }
+
+    void ignoresOutOfBoundsSelectionAndBusyCheckForUpdates()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+
+        FakeRuntimeSettings settings;
+        pointAtTempDir(settings, root.path());
+        settings.runtimeChannel_ = QStringLiteral("stable");
+        writeCachedStableRelease(root.path());
+
+        InstalledState installed(settings);
+        RuntimeInstaller installer(settings, installed);
+
+        installer.checkForUpdates();
+        QVERIFY2(waitFor([&] { return installer.releaseCount() == 1; }), "the stable catalog never arrived");
+
+        QVERIFY(installer.setProperty("selectedRelease", 99));
+        QCOMPARE(installer.selectedRelease(), 0);
+        QVERIFY(installer.setProperty("selectedRelease", -1));
+        QCOMPARE(installer.selectedRelease(), 0);
+
+        installer.startDownloadAndInstall();
+        QCOMPARE(installer.stateInt(), int(RuntimeInstaller::State::Downloading));
+        QVERIFY(installer.busy());
+
+        installer.checkForUpdates();
+        QCOMPARE(installer.stateInt(), int(RuntimeInstaller::State::Downloading));
+
+        installer.shutdown();
+    }
 };
 
 int main(int argc, char *argv[])

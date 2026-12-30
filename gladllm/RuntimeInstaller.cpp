@@ -134,8 +134,11 @@ RuntimeInstaller::~RuntimeInstaller()
 
 void RuntimeInstaller::shutdown()
 {
+    ++m_installGeneration;
     if (m_downloads)
         m_downloads->cancelAll(true);
+    if (m_activeInstallFuture.isRunning())
+        m_activeInstallFuture.waitForFinished();
     const QDir runtimeDir(m_installState.paths().runtimeDir());
     const QFileInfoList partials = runtimeDir.entryInfoList({QStringLiteral("*.part"), QStringLiteral("*.part.meta")}, QDir::Files);
     for (const QFileInfo &fi : partials)
@@ -181,7 +184,7 @@ void RuntimeInstaller::setChannel(const QString &channel)
 
 void RuntimeInstaller::setBackend(const QString &backend)
 {
-    if (m_backend == backend)
+    if (m_busy || m_backend == backend)
         return;
     m_backend = backend;
     emit backendChanged();
@@ -191,7 +194,7 @@ void RuntimeInstaller::setBackend(const QString &backend)
 
 void RuntimeInstaller::setSelectedRelease(int index)
 {
-    if (m_selectedRelease == index)
+    if (m_busy || index < 0 || (!m_releases.isEmpty() && index >= m_releases.size()) || m_selectedRelease == index)
         return;
     m_selectedRelease = index;
     emit selectedReleaseChanged();
@@ -364,7 +367,7 @@ bool RuntimeInstaller::activateCandidate()
 
 void RuntimeInstaller::checkForUpdates()
 {
-    if (m_state == State::Fetching)
+    if (m_busy || m_state == State::Fetching)
         return;
     startCatalogFetch();
 }
@@ -382,13 +385,12 @@ void RuntimeInstaller::startCatalogFetch()
     const bool beta = m_channel == QLatin1String("beta");
 
     auto future = QtConcurrent::run([beta, stableDir, betaDir, base]() -> CatalogLoad {
-        QNetworkAccessManager nam;
         if (!beta) {
-            const ReleaseFetch fetch = ReleaseCatalog::fetchStableReleaseLocal(&nam, stableDir, betaDir, ReleaseCatalog::kRequestTimeoutMs, base);
+            const ReleaseFetch fetch = ReleaseCatalog::fetchStableReleaseLocal(nullptr, stableDir, betaDir, ReleaseCatalog::kRequestTimeoutMs, base);
             return {fetch.releases, fetch.error, fetch.note.isEmpty() ? QString() : tr("Stable release unavailable (%1) — showing beta builds").arg(fetch.note)};
         }
         QString error;
-        const QList<ReleaseInfo> rels = ReleaseCatalog::fetchReleasesLocal(&nam, betaDir, error, ReleaseCatalog::kRequestTimeoutMs, base + QStringLiteral("/releases?per_page=10"));
+        const QList<ReleaseInfo> rels = ReleaseCatalog::fetchReleasesLocal(nullptr, betaDir, error, ReleaseCatalog::kRequestTimeoutMs, base + QStringLiteral("/releases?per_page=10"));
         return {rels, error, QString()};
     });
 
@@ -498,6 +500,8 @@ void RuntimeInstaller::startDownloadAndInstall()
 void RuntimeInstaller::beginInstall(const QString &backend)
 {
     const ReleaseInfo &release = m_releases.at(m_selectedRelease);
+    m_pendingReleaseTag = release.tagName;
+    m_pendingReleasePrerelease = release.prerelease;
     m_pendingMain = pickAsset(release, backend, /*cudart=*/false);
     if (m_pendingMain.downloadUrl.isEmpty()) {
         setStatusMessage(tr("No %1 build available for this platform in release %2").arg(backendDisplayName(backend), release.tagName));
@@ -601,30 +605,28 @@ void RuntimeInstaller::runInstallAsync()
     const bool hasCudart = m_pendingHasCudart;
     const RuntimePaths paths = currentPaths;
 
-    QFuture<std::pair<InstallOutput, QString>> future = QtConcurrent::run([mainZip, mainAsset, paths]() -> std::pair<InstallOutput, QString> {
+    const quint64 generation = ++m_installGeneration;
+    m_activeInstallFuture = QtConcurrent::run([mainZip, cudartZip, mainAsset, hasCudart, paths]() -> std::pair<InstallOutput, QString> {
         InstallOutput out = InstallTransaction::start(mainZip, mainAsset, paths);
-        return {out, out.warning};
+        QString warning = out.warning;
+        if (out.ok && hasCudart) {
+            const QString serverDir = QFileInfo(out.serverPath).absolutePath();
+            const ExtractResult ex = ArchiveExtractor::extractZip(cudartZip, serverDir);
+            if (!ex.error.isEmpty())
+                warning = tr("CUDA runtime extraction warning: %1").arg(ex.error);
+        }
+        return {out, warning};
     });
 
-    future
-        .then([cudartZip, hasCudart](std::pair<InstallOutput, QString> res) -> std::pair<InstallOutput, QString> {
-            InstallOutput out = res.first;
-            QString warning = res.second;
-            if (out.ok && hasCudart) {
-                const QString serverDir = QFileInfo(out.serverPath).absolutePath();
-                const ExtractResult ex = ArchiveExtractor::extractZip(cudartZip, serverDir);
-                if (!ex.error.isEmpty())
-                    warning = tr("CUDA runtime extraction warning: %1").arg(ex.error);
-            }
-            return {out, warning};
-        })
-        .then(this, [this, currentPaths](const std::pair<InstallOutput, QString> &res) {
-            const InstallOutput out = res.first;
-            const QString warning = res.second;
-            m_downloadedMainZip = QDir(currentPaths.runtimeDir()).filePath(m_pendingMain.fileName);
-            m_downloadedCudartZip = m_pendingHasCudart ? QDir(currentPaths.runtimeDir()).filePath(m_pendingCudart.fileName) : QString();
-            onInstallFinished(out, warning);
-        });
+    m_activeInstallFuture.then(this, [this, generation, currentPaths](const std::pair<InstallOutput, QString> &res) {
+        if (generation != m_installGeneration)
+            return;
+        const InstallOutput out = res.first;
+        const QString warning = res.second;
+        m_downloadedMainZip = QDir(currentPaths.runtimeDir()).filePath(m_pendingMain.fileName);
+        m_downloadedCudartZip = m_pendingHasCudart ? QDir(currentPaths.runtimeDir()).filePath(m_pendingCudart.fileName) : QString();
+        onInstallFinished(out, warning);
+    });
 }
 
 void RuntimeInstaller::onInstallFinished(const InstallOutput &out, const QString &warning)
@@ -648,8 +650,7 @@ void RuntimeInstaller::onInstallFinished(const InstallOutput &out, const QString
 
     m_settings.setServerPath(out.serverPath);
     m_settings.setInstalledBuild(out.build);
-    const ReleaseInfo &rel = m_releases.at(m_selectedRelease);
-    m_settings.setInstalledTag(rel.prerelease ? QString() : rel.tagName);
+    m_settings.setInstalledTag(m_pendingReleasePrerelease ? QString() : m_pendingReleaseTag);
     m_settings.setRuntimeBackend(m_pendingBackend);
     m_settings.save();
     emit installedChanged();

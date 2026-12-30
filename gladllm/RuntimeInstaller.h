@@ -1,12 +1,14 @@
 #pragma once
 
 #include <QDateTime>
+#include <QFuture>
 #include <QList>
 #include <QLockFile>
 #include <QObject>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
+#include <utility>
 
 #include "gladllm/InstalledBuildsModel.h"
 #include "gladllm/InstalledState.h"
@@ -209,11 +211,15 @@ private:
     InstalledBuildsModel *m_installedBuilds = nullptr;
 
     QString m_pendingBackend;
+    QString m_pendingReleaseTag;
+    bool m_pendingReleasePrerelease = false;
     ReleaseAsset m_pendingMain;
     ReleaseAsset m_pendingCudart;
     bool m_pendingHasCudart = false;
     QString m_downloadedMainZip;
     QString m_downloadedCudartZip;
+    quint64 m_installGeneration = 0;
+    QFuture<std::pair<InstallOutput, QString>> m_activeInstallFuture;
 
     DownloadManager *m_downloads = nullptr;
     DownloadGroup *m_group = nullptr;

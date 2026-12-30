@@ -298,7 +298,6 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
     const QJsonObject appFields = binding ? binding->appFields : QJsonObject();
 
     QFuture<std::pair<InstallPlan, QString>> future = QtConcurrent::run([repo, pin, prefer, preferMmproj, preset, appFields, token, modelsDir, hubBaseUrl]() -> std::pair<InstallPlan, QString> {
-        QNetworkAccessManager nam;
         QString err;
         QByteArray auth;
         if (!token.isEmpty())
@@ -307,11 +306,11 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
         if (!pin.isEmpty()) {
             rev = pin;
         } else {
-            rev = ModelCatalog::fetchHeadSha(&nam, repo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
+            rev = ModelCatalog::fetchHeadSha(nullptr, repo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
             if (rev.isEmpty())
                 return {InstallPlan{}, err.isEmpty() ? QObject::tr("Could not resolve repository %1").arg(repo) : err};
         }
-        const QList<HfFile> tree = ModelCatalog::fetchTree(&nam, repo, rev, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
+        const QList<HfFile> tree = ModelCatalog::fetchTree(nullptr, repo, rev, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
         if (tree.isEmpty())
             return {InstallPlan{}, err.isEmpty() ? QObject::tr("No files found in %1").arg(repo) : err};
 
@@ -331,11 +330,11 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
             } else if (mtpRepo == repo) {
                 mtpRevision = rev;
             } else {
-                mtpRevision = ModelCatalog::fetchHeadSha(&nam, mtpRepo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
+                mtpRevision = ModelCatalog::fetchHeadSha(nullptr, mtpRepo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
                 if (mtpRevision.isEmpty())
                     return {InstallPlan{}, err.isEmpty() ? QObject::tr("Could not resolve repository %1").arg(mtpRepo) : err};
             }
-            const QList<HfFile> mtpTree = mtpRepo == repo ? tree : ModelCatalog::fetchTree(&nam, mtpRepo, mtpRevision, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
+            const QList<HfFile> mtpTree = mtpRepo == repo ? tree : ModelCatalog::fetchTree(nullptr, mtpRepo, mtpRevision, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
             if (mtpTree.isEmpty())
                 return {InstallPlan{}, err.isEmpty() ? QObject::tr("No files found in %1").arg(mtpRepo) : err};
             const QString wantLeaf = ModelCatalog::leafName(preset.mtp);
