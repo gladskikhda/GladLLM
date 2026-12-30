@@ -40,6 +40,11 @@ QString RuntimePaths::stagingDir() const
     return QDir(runtimeDir()).filePath(QStringLiteral("staging"));
 }
 
+QString RuntimePaths::modelStagingDir() const
+{
+    return QDir(m_modelsDir).filePath(QStringLiteral(".staging"));
+}
+
 QString RuntimePaths::installDir(const QString &tag) const
 {
     return QDir(runtimeDir()).filePath(tag);
@@ -77,7 +82,7 @@ QString RuntimePaths::serverLogPath() const
 
 QString RuntimePaths::ensureDirectories() const
 {
-    const QStringList dirs = {m_rootDir, m_modelsDir, runtimeDir(), stagingDir(), logsDir(), cacheDir()};
+    const QStringList dirs = {m_rootDir, m_modelsDir, runtimeDir(), stagingDir(), modelStagingDir(), logsDir(), cacheDir()};
     for (const QString &dir : dirs) {
         if (!QDir().mkpath(dir))
             return QObject::tr("Unable to create directory: %1").arg(dir);

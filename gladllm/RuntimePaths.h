@@ -17,6 +17,7 @@ public:
 
     QString runtimeDir() const;
     QString stagingDir() const;
+    QString modelStagingDir() const;
     QString installDir(const QString &tag) const;
     QString logsDir() const;
     QString profilesDir() const;

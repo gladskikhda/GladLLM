@@ -58,7 +58,7 @@ public:
 
     static QString repoDirName(const QString &repo);
     static void selectModelFiles(const QList<HfFile> &tree, const QString &prefer, const QString &preferMmproj, QStringList *modelPaths, QString &mmprojRel);
-    static bool preserveExistingFiles(const QString &finalDir, const QString &stagingDir, const QStringList &writtenNames, QString *error = nullptr);
+    static bool preserveExistingFiles(const QString &finalDir, const QString &stagingDir, const QStringList &writtenNames, QString *error = nullptr, QStringList *movedFiles = nullptr);
     static bool moduleAlreadyOnDisk(const QString &dir, const QString &relPath, const QString &expected, const QString &revision, const QList<ModelEntry> &installed, QString ModelEntry::*which);
 
 signals:
@@ -102,7 +102,7 @@ private:
     void enqueueModelFiles(const QHash<QString, qint64> &completedSizes);
     void enqueueFile(const QString &repoPath, const QString &repo, const QString &commitSha);
     QString expectedShaFor(const QString &repoPath) const;
-    bool preservePendingFiles(QString *error);
+    bool preservePendingFiles(QString *error, QStringList *movedFiles = nullptr);
     void cleanupUnlistedStagingFiles() const;
     void cleanupSessionStaging();
     void maybeFinishDownloads();

@@ -2268,7 +2268,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(mi.stateInt(), int(ModelInstaller::State::Error), 10000);
         QVERIFY(mi.canResume());
 
-        const QString stagingDir = QDir(s->settings.runtimeRootDir()).filePath(QStringLiteral("runtime/staging/model-gladskikh__MinerU2.5-Pro-2605-1.2B-GGUF"));
+        const QString stagingDir = QDir(s->settings.runtimeModelsDir()).filePath(QStringLiteral(".staging/model-gladskikh__MinerU2.5-Pro-2605-1.2B-GGUF"));
         QVERIFY(QFileInfo::exists(QDir(stagingDir).filePath(file1 + QStringLiteral(".part"))));
 
         mi.cancelTaskInstalls();

@@ -155,17 +155,24 @@ InstallOutput InstallTransaction::start(const QString &archivePath, const Releas
 
 void InstallTransaction::cleanupStaging(RuntimePaths paths, bool keepModelStaging)
 {
-    const QDir staging(paths.stagingDir());
-    const QStringList names = staging.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-    for (const QString &name : names) {
-        if (keepModelStaging && name.startsWith(QLatin1String("model-")))
-            continue;
-        // A top-level symlink names a target elsewhere; removeRecursively()
-        // would empty that target, so it is left alone.
-        if (QFileInfo(staging.filePath(name)).isSymLink())
-            continue;
-        QDir(staging.filePath(name)).removeRecursively();
-    }
+    auto sweep = [keepModelStaging](const QString &root) {
+        const QDir staging(root);
+        if (!staging.exists())
+            return;
+        const QStringList names = staging.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString &name : names) {
+            if (keepModelStaging && name.startsWith(QLatin1String("model-")))
+                continue;
+            // A top-level symlink names a target elsewhere; removeRecursively()
+            // would empty that target, so it is left alone.
+            if (QFileInfo(staging.filePath(name)).isSymLink())
+                continue;
+            QDir(staging.filePath(name)).removeRecursively();
+        }
+    };
+    sweep(paths.stagingDir());
+    if (!keepModelStaging)
+        sweep(paths.modelStagingDir());
 }
 
 QString InstallTransaction::cleanupUnusedBuilds(RuntimePaths paths, const QString &keepTag)
@@ -174,10 +181,11 @@ QString InstallTransaction::cleanupUnusedBuilds(RuntimePaths paths, const QStrin
         return QCoreApplication::translate("gladllm::InstallTransaction", "Cannot tell which build is in use — nothing was removed. Install or activate a build first.");
     }
     int removed = 0;
+    const QString prefix = QStringLiteral("llama.cpp-");
     const QDir runtime(paths.runtimeDir());
     const QStringList names = runtime.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     for (const QString &name : names) {
-        if (name == keepTag)
+        if (!name.startsWith(prefix) || name == keepTag)
             continue;
         if (QFileInfo(runtime.filePath(name)).isSymLink())
             continue;

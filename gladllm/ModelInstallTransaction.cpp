@@ -414,7 +414,7 @@ void ModelInstallTransaction::beginDownload()
     m_installState.ensureDirectories();
 
     const RuntimePaths paths = m_installState.paths();
-    const QString targetStaging = StagedInstall::stagingPathFor(paths.stagingDir(), QStringLiteral("model-%1").arg(repoDirName(m_pending.repo)));
+    const QString targetStaging = StagedInstall::stagingPathFor(paths.modelStagingDir(), QStringLiteral("model-%1").arg(repoDirName(m_pending.repo)));
     if (m_staging && m_staging->stagingPath() == targetStaging && m_staging->isValid()) {
         m_staging->setFinalPath(m_pending.dir);
         QDir().mkpath(targetStaging);
@@ -587,13 +587,16 @@ QString ModelInstallTransaction::expectedShaFor(const QString &repoPath) const
     return QString();
 }
 
-bool ModelInstallTransaction::preserveExistingFiles(const QString &finalDir, const QString &stagingDir, const QStringList &writtenNames, QString *error)
+bool ModelInstallTransaction::preserveExistingFiles(const QString &finalDir, const QString &stagingDir, const QStringList &writtenNames, QString *error, QStringList *movedFiles)
 {
     auto fail = [error](const QString &path) {
         if (error)
             *error = QObject::tr("Unable to keep the existing file %1").arg(path);
         return false;
     };
+
+    if (movedFiles)
+        movedFiles->clear();
 
     QDir source(finalDir);
     if (!source.exists())
@@ -625,10 +628,12 @@ bool ModelInstallTransaction::preserveExistingFiles(const QString &finalDir, con
         }
         moved.append(entry.absoluteFilePath());
     }
+    if (movedFiles)
+        *movedFiles = moved;
     return true;
 }
 
-bool ModelInstallTransaction::preservePendingFiles(QString *error)
+bool ModelInstallTransaction::preservePendingFiles(QString *error, QStringList *movedFiles)
 {
     QStringList written;
     for (const QString &path : std::as_const(m_pending.modelNames))
@@ -637,7 +642,7 @@ bool ModelInstallTransaction::preservePendingFiles(QString *error)
         written.append(ModelCatalog::leafName(m_pending.mmprojRel));
     if (!m_pending.mtpRel.isEmpty())
         written.append(ModelCatalog::leafName(m_pending.mtpRel));
-    return preserveExistingFiles(m_pending.dir, m_staging->stagingPath(), written, error);
+    return preserveExistingFiles(m_pending.dir, m_staging->stagingPath(), written, error, movedFiles);
 }
 
 void ModelInstallTransaction::cleanupUnlistedStagingFiles() const
@@ -690,7 +695,6 @@ bool ModelInstallTransaction::moduleAlreadyOnDisk(
 void ModelInstallTransaction::releaseInstallLock()
 {
     m_lock.reset();
-    m_installState.installLock().unlock();
 }
 
 void ModelInstallTransaction::maybeFinishDownloads()
@@ -802,7 +806,19 @@ void ModelInstallTransaction::completeInstall()
     if (m_staging) {
         cleanupUnlistedStagingFiles();
         QString commitError;
-        if (!preservePendingFiles(&commitError) || !m_staging->commit(&commitError)) {
+        QStringList movedFiles;
+        if (!preservePendingFiles(&commitError, &movedFiles)) {
+            setBusy(false);
+            setStatusMessage(commitError);
+            setState(State::Error);
+            return;
+        }
+        if (!m_staging->commit(&commitError)) {
+            const QString stagingPath = m_staging->stagingPath();
+            for (qsizetype i = movedFiles.size() - 1; i >= 0; --i) {
+                const QString orig = movedFiles.at(i);
+                QDir().rename(QDir(stagingPath).filePath(QFileInfo(orig).fileName()), orig);
+            }
             setBusy(false);
             setStatusMessage(commitError);
             setState(State::Error);

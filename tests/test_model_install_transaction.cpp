@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -438,7 +439,7 @@ private slots:
 
         QVERIFY(tx.canResume());
         QVERIFY(tx.progress() > 0.0 && tx.progress() < 1.0);
-        const QString stagingDir = StagedInstall::stagingPathFor(installed.paths().stagingDir(), QStringLiteral("model-org__repo"));
+        const QString stagingDir = StagedInstall::stagingPathFor(installed.paths().modelStagingDir(), QStringLiteral("model-org__repo"));
         QVERIFY(QFileInfo::exists(QDir(stagingDir).filePath(QStringLiteral("model-Q4_K_M.gguf.part"))));
         QVERIFY(QFileInfo::exists(QDir(stagingDir).filePath(QStringLiteral("mmproj-F16.gguf"))));
         QCOMPARE(server.mmprojRequests, 1);
@@ -494,7 +495,7 @@ private slots:
         tx.installPrepared();
         QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::Error), 5000);
 
-        const QString stagingDir = StagedInstall::stagingPathFor(installed.paths().stagingDir(), QStringLiteral("model-org__repo"));
+        const QString stagingDir = StagedInstall::stagingPathFor(installed.paths().modelStagingDir(), QStringLiteral("model-org__repo"));
         QVERIFY(QFileInfo::exists(QDir(stagingDir).filePath(QStringLiteral("model-Q4_K_M.gguf.part"))));
 
         tx.shutdown();
@@ -538,13 +539,58 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::Error), 5000);
         QVERIFY(tx.canResume());
 
-        const QString stagingDir = StagedInstall::stagingPathFor(installed.paths().stagingDir(), QStringLiteral("model-org__repo"));
+        const QString stagingDir = StagedInstall::stagingPathFor(installed.paths().modelStagingDir(), QStringLiteral("model-org__repo"));
         QVERIFY(QFileInfo::exists(stagingDir));
 
         tx.cancel();
         QCOMPARE(tx.state(), ModelInstallTransaction::State::Idle);
         QVERIFY(!tx.canResume());
         QVERIFY(!QFileInfo::exists(stagingDir));
+    }
+
+    void cancelDoesNotUnlockExternallyHeldInstallLock()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        FakeRuntimeSettings settings;
+        settings.runtimeRootDir_ = temp.filePath(QStringLiteral("runtime"));
+        settings.runtimeModelsDir_ = temp.filePath(QStringLiteral("models"));
+        InstalledState installed(settings);
+        QVERIFY(installed.paths().ensureDirectories().isEmpty());
+
+        QLockFile external(installed.paths().installLockPath());
+        QVERIFY(external.tryLock(0));
+
+        TaskRegistry tasks;
+        tasks.registerTask(QStringLiteral("translate"), QStringLiteral("Translate"));
+        tasks.setDefaultTask(QStringLiteral("translate"));
+        KnownModels models;
+        ModelInstallTransaction tx(settings, installed, models, tasks);
+        tx.cancel();
+        QVERIFY(external.isLocked());
+        tx.shutdown();
+        QVERIFY(external.isLocked());
+        external.unlock();
+    }
+
+    void preserveExistingFilesRecordsMovedPaths()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString finalDir = temp.filePath(QStringLiteral("final"));
+        const QString stagingDir = temp.filePath(QStringLiteral("staging"));
+        QVERIFY(QDir().mkpath(finalDir));
+        QVERIFY(QDir().mkpath(stagingDir));
+        QVERIFY(write(finalDir, QStringLiteral("old-Q4_K_M.gguf")));
+        QVERIFY(write(finalDir, QStringLiteral("new-Q8_0.gguf")));
+
+        QString err;
+        QStringList moved;
+        QVERIFY2(ModelInstallTransaction::preserveExistingFiles(finalDir, stagingDir, {QStringLiteral("new-Q8_0.gguf")}, &err, &moved), qPrintable(err));
+        QCOMPARE(moved.size(), 1);
+        QVERIFY(moved.first().endsWith(QStringLiteral("old-Q4_K_M.gguf")));
+        QVERIFY(QFileInfo::exists(QDir(stagingDir).filePath(QStringLiteral("old-Q4_K_M.gguf"))));
+        QVERIFY(!QFileInfo::exists(QDir(finalDir).filePath(QStringLiteral("old-Q4_K_M.gguf"))));
     }
 };
 

@@ -683,24 +683,23 @@ void TestInstallTransaction::cleanupUnused()
     QTemporaryDir root;
     const RuntimePaths paths(QDir(root.path()).filePath(QStringLiteral("app")), QDir(root.path()).filePath(QStringLiteral("models")));
 
-    QVERIFY(QDir().mkpath(paths.installDir(QStringLiteral("Tag1"))));
-    QVERIFY(QDir().mkpath(paths.installDir(QStringLiteral("Tag2"))));
-    QVERIFY(QDir().mkpath(QDir(paths.runtimeDir()).filePath("staging/uuid")));
+    QVERIFY(QDir().mkpath(paths.installDir(QStringLiteral("llama.cpp-b100-metal-macos-arm64"))));
+    QVERIFY(QDir().mkpath(paths.installDir(QStringLiteral("llama.cpp-b101-metal-macos-arm64"))));
+    QVERIFY(QDir().mkpath(QDir(paths.runtimeDir()).filePath("staging/model-foo")));
 
-    const QString summary = InstallTransaction::cleanupUnusedBuilds(paths, QStringLiteral("Tag2"));
+    const QString summary = InstallTransaction::cleanupUnusedBuilds(paths, QStringLiteral("llama.cpp-b101-metal-macos-arm64"));
 
-    QVERIFY(!QFile::exists(paths.installDir(QStringLiteral("Tag1"))));
-    QVERIFY(QFile::exists(paths.installDir(QStringLiteral("Tag2"))));
-    // The staging tree sits inside runtime/ and is swept as well.
-    QVERIFY(!QFile::exists(QDir(paths.runtimeDir()).filePath("staging")));
-    QVERIFY(summary.contains(QStringLiteral("Removed")));
+    QVERIFY(!QFile::exists(paths.installDir(QStringLiteral("llama.cpp-b100-metal-macos-arm64"))));
+    QVERIFY(QFile::exists(paths.installDir(QStringLiteral("llama.cpp-b101-metal-macos-arm64"))));
+    QVERIFY(QFile::exists(QDir(paths.runtimeDir()).filePath("staging/model-foo")));
+    QVERIFY(summary.contains(QStringLiteral("Removed 1")));
 
     // A sweep that cannot name the build to keep removes nothing at all: the
     // alternative is deleting the very build the server runs from.
-    QVERIFY(QDir().mkpath(paths.installDir(QStringLiteral("Tag3"))));
+    QVERIFY(QDir().mkpath(paths.installDir(QStringLiteral("llama.cpp-b102-metal-macos-arm64"))));
     const QString refused = InstallTransaction::cleanupUnusedBuilds(paths, QString());
-    QVERIFY(QFile::exists(paths.installDir(QStringLiteral("Tag2"))));
-    QVERIFY(QFile::exists(paths.installDir(QStringLiteral("Tag3"))));
+    QVERIFY(QFile::exists(paths.installDir(QStringLiteral("llama.cpp-b101-metal-macos-arm64"))));
+    QVERIFY(QFile::exists(paths.installDir(QStringLiteral("llama.cpp-b102-metal-macos-arm64"))));
     QVERIFY(!refused.contains(QStringLiteral("Removed")));
 }
 
