@@ -163,7 +163,7 @@ private:
     bool managedModelPathValid() const;
     bool serverRunsRole(const QString &task) const;
     QString formatTaskMessage(TaskMessage kind, const QString &task, const QString &detail = QString()) const;
-    QString roleConfigError(const QString &task, CheckFailure *failure = nullptr) const;
+    QString roleConfigError(const QString &task, RuntimeError *failure = nullptr) const;
     QString modelBuildError(const QString &task) const;
     void beginRoleSwitch();
 
@@ -174,7 +174,7 @@ private:
     void beginManagedResolve();
     void startResolveForRole(const QString &task);
     void completeResolve(ResolvedConnection conn);
-    void failResolve(const QString &message, CheckFailure failure = CheckFailure::Unknown);
+    void failResolve(const QString &message, RuntimeError failure = RuntimeError::Unknown);
     void deliverCallbacks(const std::vector<PendingResolve> &callbacks, const ResolvedConnection &conn);
     void onServerStateForResolve();
     void cancelPendingRestart();
@@ -185,9 +185,9 @@ private:
     QString startServer(const QString &task);
     void finishStartServer(const QString &task, const QString &program, const ProbeResult &probe);
     QString describeServerFailure() const;
-    CheckFailure serverFailureKind() const;
+    RuntimeError serverFailureKind() const;
     static QString translateServerLine(const QString &line);
-    static CheckFailure classifyServerLine(const QString &line);
+    static RuntimeError classifyServerLine(const QString &line);
 
 signals:
     void stateChanged();
@@ -257,7 +257,7 @@ private:
     quint64 m_startGeneration = 0;
     // What the last refused start was about: the message explains it for the
     // log, the kind for the wizard's check screen.
-    CheckFailure m_startFailure = CheckFailure::Unknown;
+    RuntimeError m_startFailure = RuntimeError::Unknown;
 };
 
 }  // namespace gladllm

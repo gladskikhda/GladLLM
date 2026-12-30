@@ -37,7 +37,7 @@ public:
     void setModelPathForTask(const QString &, const QString &) override {}
     QString selectedQuant(const QString &) const override { return {}; }
     void setSelectedQuant(const QString &, const QString &) override {}
-    void activateRepository(const QString &, const QString &) override {}
+    void activateModel(const QString &, const QString &) override {}
     void save() override {}
 };
 

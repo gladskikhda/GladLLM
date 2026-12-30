@@ -44,7 +44,6 @@ public:
 
     virtual QStringList managedTasks() const = 0;
     virtual bool isManagedTask(const QString &task) const = 0;
-    virtual QString modelRecipeId() const { return {}; }
     virtual QString modelIdForTask(const QString &task) const = 0;
     virtual QString modelNameForTask(const QString &task) const = 0;
     virtual QString baseUrlForTask(const QString &task) const = 0;
@@ -57,7 +56,7 @@ public:
 
     virtual QString selectedQuant(const QString &modelId) const = 0;
     virtual void setSelectedQuant(const QString &modelId, const QString &quantId) = 0;
-    virtual void activateRepository(const QString &repo, const QString &task) = 0;
+    virtual void activateModel(const QString &modelId, const QString &task) = 0;
     virtual void save() = 0;
 
 signals:

@@ -185,12 +185,12 @@ bool LaunchProfileStore::modelNotInCatalog(const QString &modelId) const
 
 bool LaunchProfileStore::modelProfileMissing() const
 {
-    return modelNotInCatalog(m_settings.modelRecipeId());
+    return modelNotInCatalog(primaryModelId());
 }
 
 QString LaunchProfileStore::modelRuntimeNote() const
 {
-    const ModelDescriptor *model = m_models.find(m_settings.modelRecipeId());
+    const ModelDescriptor *model = m_models.find(primaryModelId());
     return model ? model->runtimeNote : QString();
 }
 
@@ -203,6 +203,14 @@ QString LaunchProfileStore::modelRuntimeNoteForRole(const QString &task) const
 {
     const ModelDescriptor *model = m_models.find(modelIdForRole(task));
     return model ? model->runtimeNote : QString();
+}
+
+QString LaunchProfileStore::primaryModelId() const
+{
+    const QStringList managed = m_settings.managedTasks();
+    if (!managed.isEmpty())
+        return m_settings.modelIdForTask(managed.first());
+    return m_settings.modelIdForTask(QString());
 }
 
 QString LaunchProfileStore::modelIdForRole(const QString &task) const
@@ -221,7 +229,7 @@ void LaunchProfileStore::composeDraft()
 
 LaunchProfile LaunchProfileStore::activeProfile() const
 {
-    return activeProfile(m_settings.modelRecipeId(), QString());
+    return activeProfile(primaryModelId(), QString());
 }
 
 LaunchProfile LaunchProfileStore::activeProfile(const QString &modelId, const QString &task) const

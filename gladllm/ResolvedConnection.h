@@ -2,8 +2,8 @@
 
 #include <QString>
 
-#include "gladllm/CheckFailure.h"
 #include "gladllm/ConnectionConfig.h"
+#include "gladllm/RuntimeError.h"
 
 namespace gladllm {
 
@@ -16,7 +16,7 @@ struct ResolvedConnection {
     int contextSize = 0;  // the server's context window; 0 = unknown
 
     QString error;
-    CheckFailure failure = CheckFailure::None;  // what the error means, for the UI
+    RuntimeError failure = RuntimeError::None;  // what the error means, for the UI
 
     ConnectionConfig toConnectionConfig() const
     {

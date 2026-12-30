@@ -251,7 +251,9 @@ void ModelInstaller::syncProfileToActiveModel()
     for (const ModelEntry &e : m_installed) {
         if (e.modelPath.isEmpty() || e.modelPath != active || e.repo.isEmpty())
             continue;
-        m_settings.activateRepository(e.repo, defaultTask);
+        const QString modelId = m_models.idForRepo(e.repo);
+        if (!modelId.isEmpty() && m_models.binding(modelId, defaultTask))
+            m_settings.activateModel(modelId, defaultTask);
         break;
     }
 }
@@ -290,7 +292,9 @@ QString ModelInstaller::setActiveModel(int index, const QString &role)
     m_settings.setModelPathForTask(task, e.modelPath);
     m_settings.setProjectorPathForTask(task, e.mmprojPath);
     m_settings.setDraftPathForTask(task, e.draftPath);
-    m_settings.activateRepository(e.repo, task);
+    const QString modelId = m_models.idForRepo(e.repo);
+    if (!modelId.isEmpty() && m_models.binding(modelId, task))
+        m_settings.activateModel(modelId, task);
     m_settings.save();
     publishInstalled();
     return QString();
@@ -628,7 +632,7 @@ QVariantList ModelInstaller::applyTaskChoices(const QVariantList &choices)
         const QList<ModelPreset> &presets = presetsForRole(task);
         const int preset = model->presetIndexFor(key, quantId);
         if (preset >= 0 && preset < presets.size()) {
-            m_settings.activateRepository(presets.at(preset).repo, task);
+            m_settings.activateModel(key, task);
             m_settings.setSelectedQuant(key, quantId);
             const ModelDescriptor *descriptor = m_models.find(key);
             if (descriptor) {

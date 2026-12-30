@@ -62,6 +62,7 @@ private:
     bool modelNotInCatalog(const QString &modelId) const;
     QString targetBackend() const;
 
+    QString primaryModelId() const;
     QString modelIdForRole(const QString &task) const;
     void composeDraft();
 

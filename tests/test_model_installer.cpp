@@ -306,19 +306,15 @@ public:
     QString fixRequestProfileId() const { return modelIdForTask(QStringLiteral("fix")); }
     QString layoutRequestProfileId() const { return modelIdForTask(QStringLiteral("layout")); }
 
-    void activateRepository(const QString &repo, const QString &task) override
+    void activateModel(const QString &modelId, const QString &task) override
     {
-        FakeRuntimeSettings::activateRepository(repo, task);
-        for (const ModelDescriptor &d : testModels().all()) {
-            if (d.files.repo.compare(repo, Qt::CaseInsensitive) != 0)
-                continue;
-            if (!d.tasks.contains(task))
-                continue;
-            modelIdForTask_.insert(task, d.id);
-            if (task == QLatin1String("blockRecognition"))
-                modelRecipeId_ = d.id;
-            break;
-        }
+        FakeRuntimeSettings::activateModel(modelId, task);
+        const ModelDescriptor *d = testModels().find(modelId);
+        if (!d || !d->tasks.contains(task))
+            return;
+        modelIdForTask_.insert(task, d->id);
+        if (task == QLatin1String("blockRecognition"))
+            modelRecipeId_ = d->id;
     }
 };
 
@@ -1578,12 +1574,12 @@ private slots:
         // The same family answers the block recognition task too — GLM-OCR ships
         // the block transcription — so the block selection follows its file.
         QVERIFY(installer.setActiveModel(1, QStringLiteral("blockRecognition")).isEmpty());
-        QCOMPARE(settings.modelRecipeId(), QStringLiteral("glm-ocr"));
+        QCOMPARE(settings.modelIdForTask(QStringLiteral("blockRecognition")), QStringLiteral("glm-ocr"));
 
         // A family that answers no block recognition task (the qwen fix models)
         // leaves the selection alone rather than following the file.
         QVERIFY(installer.setActiveModel(0, QStringLiteral("blockRecognition")).isEmpty());
-        QCOMPARE(settings.modelRecipeId(), QStringLiteral("glm-ocr"));
+        QCOMPARE(settings.modelIdForTask(QStringLiteral("blockRecognition")), QStringLiteral("glm-ocr"));
         // The file itself moved: the launch path is the check task's.
         QCOMPARE(settings.checkLaunchModelPath(), qwen.modelPath);
     }
@@ -1626,7 +1622,7 @@ private slots:
         RuntimeController runtime(settings, launchProfiles, testTasks(), testModels(), &installed);
 
         ModelInstaller installer(settings, runtime, installed, testTasks(), testModels());
-        QCOMPARE(settings.modelRecipeId(), QStringLiteral("glm-ocr"));
+        QCOMPARE(settings.modelIdForTask(QStringLiteral("blockRecognition")), QStringLiteral("glm-ocr"));
     }
 
     // A choice recorded while its quantization is still downloading (the task
@@ -1666,21 +1662,21 @@ private slots:
         ModelInstaller installer(settings, runtime, installed, testTasks(), testModels());
         // The launch-path repair answers the block recognition task: the
         // recipe id follows the file.
-        QCOMPARE(settings.modelRecipeId(), QStringLiteral("glm-ocr"));
+        QCOMPARE(settings.modelIdForTask(QStringLiteral("blockRecognition")), QStringLiteral("glm-ocr"));
 
         // The task window's Save with a still-missing MinerU quantization:
         // the pending final path takes over the launch setting at once.
         const QVariantList missing = installer.applyTaskChoices(
             {QVariantMap{{QStringLiteral("task"), QStringLiteral("blockRecognition")}, {QStringLiteral("key"), QStringLiteral("mineru")}, {QStringLiteral("quantId"), QStringLiteral("Q8_0")}}});
         QCOMPARE(missing.size(), 1);
-        QCOMPARE(settings.modelRecipeId(), QStringLiteral("mineru"));
+        QCOMPARE(settings.modelIdForTask(QStringLiteral("blockRecognition")), QStringLiteral("mineru"));
         const QString pendingPath = settings.checkLaunchModelPath();
         QVERIFY(!pendingPath.isEmpty() && !QFileInfo::exists(pendingPath));
 
         // The refresh an reopened Models window runs must not read the old
         // model file as the user's choice.
         installer.refreshInstalled();
-        QCOMPARE(settings.modelRecipeId(), QStringLiteral("mineru"));
+        QCOMPARE(settings.modelIdForTask(QStringLiteral("blockRecognition")), QStringLiteral("mineru"));
         QCOMPARE(settings.checkLaunchModelPath(), pendingPath);
     }
 
@@ -1705,7 +1701,7 @@ private slots:
         QCOMPARE(item.value(QStringLiteral("task")).toString(), QStringLiteral("blockRecognition"));
         QCOMPARE(item.value(QStringLiteral("tasks")).toList().size(), 2);
         // The profile intent is recorded for both tasks.
-        QCOMPARE(s->settings.modelRecipeId(), QStringLiteral("mineru"));
+        QCOMPARE(s->settings.modelIdForTask(QStringLiteral("blockRecognition")), QStringLiteral("mineru"));
         QCOMPARE(s->settings.layoutRequestProfileId(), QStringLiteral("mineru"));
     }
 

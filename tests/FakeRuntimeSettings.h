@@ -44,7 +44,7 @@ public:
     QHash<QString, QString> draftPathForTask_;
 
     QHash<QString, QString> selectedQuant_;
-    QPair<QString, QString> activatedRepository_;
+    QPair<QString, QString> activatedModel_;
     int saveCount_ = 0;
 
     void touch() { emit changed(); }
@@ -79,8 +79,7 @@ public:
 
     QStringList managedTasks() const override { return managedTasks_; }
     bool isManagedTask(const QString &task) const override { return managedTasks_.contains(task); }
-    QString modelRecipeId() const override { return modelRecipeId_; }
-    QString modelIdForTask(const QString &task) const override { return modelIdForTask_.value(task); }
+    QString modelIdForTask(const QString &task) const override { return task.isEmpty() && !modelIdForTask_.contains(task) ? modelRecipeId_ : modelIdForTask_.value(task); }
     QString modelNameForTask(const QString &task) const override { return modelNameForTask_.value(task); }
     QString baseUrlForTask(const QString &task) const override { return baseUrlForTask_.value(task); }
     QString modelPathForTask(const QString &task) const override { return modelPathForTask_.value(task); }
@@ -92,6 +91,6 @@ public:
 
     QString selectedQuant(const QString &modelId) const override { return selectedQuant_.value(modelId); }
     void setSelectedQuant(const QString &modelId, const QString &quantId) override { selectedQuant_.insert(modelId, quantId); }
-    void activateRepository(const QString &repo, const QString &task) override { activatedRepository_ = {repo, task}; }
+    void activateModel(const QString &modelId, const QString &task) override { activatedModel_ = {modelId, task}; }
     void save() override { ++saveCount_; }
 };

@@ -71,6 +71,7 @@ signals:
 
 private:
     struct InstallPlan {
+        QString modelId;
         QString repo;
         QString revision;
         QString title;

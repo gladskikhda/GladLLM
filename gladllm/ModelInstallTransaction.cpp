@@ -321,11 +321,12 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
     const SecretProvider secretProvider = m_secretProvider;
     const QString modelsDir = m_installState.paths().modelsDir();
     const QUrl hubBaseUrl = m_hubBaseUrl;
-    const ModelTaskBinding *binding = m_models.binding(preset.modelId, m_pendingRole);
+    const QString modelId = preset.modelId.isEmpty() ? m_models.idForRepo(repo) : preset.modelId;
+    const ModelTaskBinding *binding = m_models.binding(modelId, m_pendingRole);
     const QJsonObject appFields = binding ? binding->appFields : QJsonObject();
 
     QFuture<std::pair<InstallPlan, QString>> future =
-        QtConcurrent::run([repo, pin, prefer, preferMmproj, preset, appFields, secretProvider, modelsDir, hubBaseUrl]() -> std::pair<InstallPlan, QString> {
+        QtConcurrent::run([modelId, repo, pin, prefer, preferMmproj, preset, appFields, secretProvider, modelsDir, hubBaseUrl]() -> std::pair<InstallPlan, QString> {
             QString token;
             if (secretProvider) {
                 const SecretValue secret = secretProvider(SecretKind::ModelHubToken, QString());
@@ -388,6 +389,7 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
             }
 
             InstallPlan p;
+            p.modelId = modelId;
             p.repo = repo;
             p.revision = rev;
             p.title = preset.title.isEmpty() ? repo : preset.title;
@@ -915,7 +917,8 @@ void ModelInstallTransaction::completeInstall()
         m_settings.setModelPathForTask(m_pendingRole, e.modelPath);
         m_settings.setProjectorPathForTask(m_pendingRole, e.mmprojPath);
         m_settings.setDraftPathForTask(m_pendingRole, e.draftPath);
-        m_settings.activateRepository(m_pending.repo, m_pendingRole);
+        if (!m_pending.modelId.isEmpty())
+            m_settings.activateModel(m_pending.modelId, m_pendingRole);
     }
     m_settings.save();
 

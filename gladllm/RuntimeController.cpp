@@ -432,9 +432,9 @@ QString RuntimeController::formatTaskMessage(TaskMessage kind, const QString &ta
     return QString();
 }
 
-QString RuntimeController::roleConfigError(const QString &task, CheckFailure *failure) const
+QString RuntimeController::roleConfigError(const QString &task, RuntimeError *failure) const
 {
-    const auto note = [failure](CheckFailure kind) {
+    const auto note = [failure](RuntimeError kind) {
         if (failure)
             *failure = kind;
     };
@@ -446,11 +446,11 @@ QString RuntimeController::roleConfigError(const QString &task, CheckFailure *fa
 
     const QString program = m_settings.serverPath().trimmed();
     if (program.isEmpty()) {
-        note(CheckFailure::RuntimeMissing);
+        note(RuntimeError::RuntimeMissing);
         return tr("Managed server is not configured");
     }
     if (!QFileInfo(program).isFile()) {
-        note(CheckFailure::RuntimeMissing);
+        note(RuntimeError::RuntimeMissing);
         return tr("File not found: %1").arg(program);
     }
 
@@ -458,11 +458,11 @@ QString RuntimeController::roleConfigError(const QString &task, CheckFailure *fa
     if (const QString buildError = modelBuildError(task); !buildError.isEmpty())
         return buildError;
     if (model.isEmpty()) {
-        note(CheckFailure::ModelMissing);
+        note(RuntimeError::ModelMissing);
         return formatTaskMessage(TaskMessage::ModelNotSelected, task);
     }
     if (!QFileInfo(model).isFile()) {
-        note(CheckFailure::ModelMissing);
+        note(RuntimeError::ModelMissing);
         return formatTaskMessage(TaskMessage::ModelFileNotFound, task, model);
     }
     return QString();
@@ -553,7 +553,7 @@ void RuntimeController::resolveExternalReady(QObject *context, const QString &ta
             // request would go out without it and the server would answer
             // "API key required" — so the reason is named here instead.
             conn.error = tr("The API key is in the system secret store, but the store did not give it: %1").arg(secrets.keyError);
-            conn.failure = CheckFailure::RequestRejected;
+            conn.failure = RuntimeError::RequestRejected;
         } else if (cacheEpoch == self->m_cacheEpoch && secrets.contextSizesFetched) {
             self->m_externalContextSizes.insert(conn.baseUrl, secrets.contextSizes);
         }
@@ -606,7 +606,7 @@ void RuntimeController::ensureConnectionReady(QObject *context, const QString &t
     if (resolvedTask.isEmpty()) {
         ResolvedConnection fail;
         fail.error = tr("Unknown task: %1").arg(task);
-        fail.failure = CheckFailure::Unknown;
+        fail.failure = RuntimeError::Unknown;
         if (!context || !QPointer<QObject>(context).isNull())
             onResolved(fail);
         return;
@@ -653,7 +653,7 @@ void RuntimeController::startResolveForRole(const QString &task)
     m_resolveRole = task;
 
     if (m_lockedOut) {
-        failResolve(tr("Another %1 instance is already running").arg(applicationName()), CheckFailure::InstanceRunning);
+        failResolve(tr("Another %1 instance is already running").arg(applicationName()), RuntimeError::InstanceRunning);
         return;
     }
 
@@ -661,7 +661,7 @@ void RuntimeController::startResolveForRole(const QString &task)
     const bool switchNeeded = serverLive && !serverRunsRole(task);
 
     if (!serverLive || switchNeeded) {
-        CheckFailure configFailure = CheckFailure::Unknown;
+        RuntimeError configFailure = RuntimeError::Unknown;
         const QString roleError = roleConfigError(task, &configFailure);
         if (!roleError.isEmpty()) {
             failResolve(roleError, configFailure);
@@ -670,7 +670,7 @@ void RuntimeController::startResolveForRole(const QString &task)
         if (!serverLive && m_state != RuntimeState::Stopping && !m_settings.autoStart() && !m_settings.startOnDemand()) {
             failResolve(tr("Server is not set to start automatically. "
                            "Start it from the main window or Settings → Runtime."),
-                        CheckFailure::AutostartOff);
+                        RuntimeError::AutostartOff);
             return;
         }
     }
@@ -692,7 +692,7 @@ void RuntimeController::beginManagedResolve()
     case RuntimeState::Stopping:
         break;
     case RuntimeState::NotConfigured: {
-        CheckFailure configFailure = CheckFailure::Unknown;
+        RuntimeError configFailure = RuntimeError::Unknown;
         const QString roleError = roleConfigError(m_resolveRole, &configFailure);
         if (!roleError.isEmpty()) {
             failResolve(roleError, configFailure);
@@ -748,7 +748,7 @@ void RuntimeController::completeResolve(ResolvedConnection conn)
     startResolveForRole(nextRole);
 }
 
-void RuntimeController::failResolve(const QString &message, CheckFailure failure)
+void RuntimeController::failResolve(const QString &message, RuntimeError failure)
 {
     ResolvedConnection fail;
     fail.error = message;
@@ -783,7 +783,7 @@ void RuntimeController::onServerStateForResolve()
             return;
         }
         setBusyState(AppBusyState::Idle);
-        failResolve(tr("Server stopped"), CheckFailure::ServerStartFailed);
+        failResolve(tr("Server stopped"), RuntimeError::ServerStartFailed);
     }
 }
 
@@ -865,7 +865,7 @@ void RuntimeController::onModelsReply(QNetworkReply *reply, quint64 generation)
     const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
         setBusyState(AppBusyState::Idle);
-        failResolve(tr("Failed to query /v1/models: %1").arg(reply->errorString()), CheckFailure::NoAnswer);
+        failResolve(tr("Failed to query /v1/models: %1").arg(reply->errorString()), RuntimeError::NoAnswer);
         return;
     }
 
@@ -873,14 +873,14 @@ void RuntimeController::onModelsReply(QNetworkReply *reply, quint64 generation)
     QString parseError;
     if (!LlamaServerProcess::parseModelsResponse(reply->readAll(), data, &parseError)) {
         setBusyState(AppBusyState::Idle);
-        failResolve(tr("Server returned a malformed /v1/models response: %1").arg(parseError), CheckFailure::RequestRejected);
+        failResolve(tr("Server returned a malformed /v1/models response: %1").arg(parseError), RuntimeError::RequestRejected);
         return;
     }
     if (data.isEmpty()) {
         setBusyState(AppBusyState::Idle);
         failResolve(tr("Server advertised no models via /v1/models. "
                        "Select a model in Settings → Models"),
-                    CheckFailure::ModelMissing);
+                    RuntimeError::ModelMissing);
         return;
     }
 
@@ -913,26 +913,26 @@ QString RuntimeController::describeServerFailure() const
     return msg;
 }
 
-CheckFailure RuntimeController::serverFailureKind() const
+RuntimeError RuntimeController::serverFailureKind() const
 {
     if (!m_server)
-        return CheckFailure::ServerStartFailed;
+        return RuntimeError::ServerStartFailed;
     return classifyServerLine(m_server->lastError());
 }
 
-CheckFailure RuntimeController::classifyServerLine(const QString &line)
+RuntimeError RuntimeController::classifyServerLine(const QString &line)
 {
     if (line.contains(QStringLiteral("address already in use")) || line.contains(QStringLiteral("failed to bind")) || line.contains(QStringLiteral("cannot bind")))
-        return CheckFailure::PortBusy;
+        return RuntimeError::PortBusy;
     if (line.contains(QStringLiteral("cudaMalloc failed")) || line.contains(QStringLiteral("buffer_type_alloc_buffer")))
-        return CheckFailure::NotEnoughMemory;
+        return RuntimeError::NotEnoughMemory;
     if (line.contains(QStringLiteral("cudart64")) || line.contains(QStringLiteral("libvulkan.so.1")))
-        return CheckFailure::BackendUnavailable;
+        return RuntimeError::BackendUnavailable;
     if (line.contains(QStringLiteral("failed to load model")) || line.contains(QStringLiteral("no such file")))
-        return CheckFailure::ModelMissing;
+        return RuntimeError::ModelMissing;
     if (line.contains(QStringLiteral("unknown model architecture")))
-        return CheckFailure::ModelRejected;
-    return CheckFailure::ServerStartFailed;
+        return RuntimeError::ModelRejected;
+    return RuntimeError::ServerStartFailed;
 }
 
 QString RuntimeController::translateServerLine(const QString &line)
@@ -968,35 +968,35 @@ QString RuntimeController::startServer()
 
 QString RuntimeController::startServer(const QString &task)
 {
-    auto refuse = [this](const QString &message, CheckFailure failure) {
+    auto refuse = [this](const QString &message, RuntimeError failure) {
         setStatusMessage(message);
         m_startFailure = failure;
         return message;
     };
 
-    m_startFailure = CheckFailure::Unknown;
+    m_startFailure = RuntimeError::Unknown;
 
     const QString program = m_settings.serverPath().trimmed();
     if (program.isEmpty())
-        return refuse(tr("No server binary selected"), CheckFailure::RuntimeMissing);
+        return refuse(tr("No server binary selected"), RuntimeError::RuntimeMissing);
     const QFileInfo fi(program);
     if (!fi.exists())
-        return refuse(tr("File not found: %1").arg(program), CheckFailure::RuntimeMissing);
+        return refuse(tr("File not found: %1").arg(program), RuntimeError::RuntimeMissing);
     if (m_lockedOut)
-        return refuse(tr("Another instance is already running"), CheckFailure::InstanceRunning);
+        return refuse(tr("Another instance is already running"), RuntimeError::InstanceRunning);
 
     if (m_server && (m_server->state() == RuntimeState::Starting || m_server->state() == RuntimeState::Ready || m_server->state() == RuntimeState::Stopping))
-        return refuse(tr("Server is already running"), CheckFailure::ServerStartFailed);
+        return refuse(tr("Server is already running"), RuntimeError::ServerStartFailed);
 
     const QString launchHost = m_settings.launchHost();
     if (!isLoopbackHost(launchHost) && !m_settings.allowNonLoopback())
         return refuse(tr("Host %1 is not allowed: the server is available only locally. "
                          "To allow a non-loopback host, enable the allowNonLoopback setting")
                           .arg(launchHost),
-                      CheckFailure::Unknown);
+                      RuntimeError::Unknown);
 
     if (modeForRole(task) == ConnectionMode::Managed) {
-        CheckFailure configFailure = CheckFailure::Unknown;
+        RuntimeError configFailure = RuntimeError::Unknown;
         const QString roleError = roleConfigError(task, &configFailure);
         if (!roleError.isEmpty()) {
             setStatusMessage(roleError);
@@ -1029,7 +1029,7 @@ void RuntimeController::finishStartServer(const QString &task, const QString &pr
         setStatusMessage(probe.error);
         if (m_resolveInProgress) {
             setBusyState(AppBusyState::Idle);
-            failResolve(probe.error, CheckFailure::ServerStartFailed);
+            failResolve(probe.error, RuntimeError::ServerStartFailed);
         }
         return;
     }
@@ -1081,7 +1081,7 @@ void RuntimeController::finishStartServer(const QString &task, const QString &pr
         setState(RuntimeState::Failed);
         setStatusMessage(err);
         if (m_resolveInProgress && m_resolveGeneration == resolveGen)
-            failResolve(err, CheckFailure::ServerStartFailed);
+            failResolve(err, RuntimeError::ServerStartFailed);
         return;
     }
     if (m_server->state() == RuntimeState::Failed) {

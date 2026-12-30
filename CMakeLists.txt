@@ -108,6 +108,7 @@ set(GLADLLM_PUBLIC_HEADERS
     gladllm/RequestJournal.h
     gladllm/ResolvedConnection.h
     gladllm/RuntimeController.h
+    gladllm/RuntimeError.h
     gladllm/RuntimeHost.h
     gladllm/RuntimeInstaller.h
     gladllm/RuntimeLocator.h

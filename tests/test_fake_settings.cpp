@@ -11,7 +11,7 @@ private slots:
     void serverPathRoundTrips();
     void isManagedTaskTracksManagedTasks();
     void touchEmitsChanged();
-    void activateRepositoryAndSaveRecordCalls();
+    void activateModelAndSaveRecordCalls();
 };
 
 void TestFakeSettings::serverPathRoundTrips()
@@ -45,14 +45,14 @@ void TestFakeSettings::touchEmitsChanged()
     QCOMPARE(spy.count(), 1);
 }
 
-void TestFakeSettings::activateRepositoryAndSaveRecordCalls()
+void TestFakeSettings::activateModelAndSaveRecordCalls()
 {
     FakeRuntimeSettings fake;
     QCOMPARE(fake.saveCount_, 0);
 
-    fake.activateRepository(QStringLiteral("org/model-gguf"), QStringLiteral("translate"));
-    QCOMPARE(fake.activatedRepository_.first, QStringLiteral("org/model-gguf"));
-    QCOMPARE(fake.activatedRepository_.second, QStringLiteral("translate"));
+    fake.activateModel(QStringLiteral("org-model"), QStringLiteral("translate"));
+    QCOMPARE(fake.activatedModel_.first, QStringLiteral("org-model"));
+    QCOMPARE(fake.activatedModel_.second, QStringLiteral("translate"));
 
     fake.save();
     fake.save();
