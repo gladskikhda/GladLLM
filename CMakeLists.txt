@@ -122,6 +122,7 @@ set(GLADLLM_PUBLIC_HEADERS
     gladllm/SingleInstanceGuard.h
     gladllm/StagedInstall.h
     gladllm/TaskRegistry.h
+    gladllm/ThinkTagFilter.h
 )
 
 qt_add_library(gladllm STATIC
@@ -175,6 +176,7 @@ qt_add_library(gladllm STATIC
     gladllm/SingleInstanceGuard.cpp
     gladllm/StagedInstall.cpp
     gladllm/TaskRegistry.cpp
+    gladllm/ThinkTagFilter.cpp
 )
 add_library(GladLLM::gladllm ALIAS gladllm)
 set_target_properties(gladllm PROPERTIES AUTOMOC ON)
