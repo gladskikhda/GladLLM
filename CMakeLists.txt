@@ -114,6 +114,10 @@ qt_add_library(gladllm STATIC
     gladllm/ReleaseAsset.h
     gladllm/ReleaseCatalog.h
     gladllm/ReleaseCatalog.cpp
+    gladllm/RequestParametersModel.h
+    gladllm/RequestParametersModel.cpp
+    gladllm/RequestProfile.h
+    gladllm/RequestProfile.cpp
     gladllm/RequestJournal.h
     gladllm/RequestJournal.cpp
     gladllm/ResolvedConnection.h
