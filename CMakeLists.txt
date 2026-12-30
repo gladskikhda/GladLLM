@@ -127,6 +127,8 @@ qt_add_library(gladllm STATIC
     gladllm/ResolvedConnection.h
     gladllm/RuntimeController.h
     gladllm/RuntimeController.cpp
+    gladllm/RuntimeHost.h
+    gladllm/RuntimeHost.cpp
     gladllm/RuntimeInstaller.h
     gladllm/RuntimeInstaller.cpp
     gladllm/RuntimeLocator.h

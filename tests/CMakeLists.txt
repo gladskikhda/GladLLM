@@ -190,20 +190,24 @@ gladllm_add_test(NAME test_model_preset_catalog
     SOURCES test_model_preset_catalog.cpp
 )
 
-gladllm_add_test(NAME test_secret_store
+gladllm_add_test(NAME test_gladllm_secret_store
     SOURCES test_secret_store.cpp
 )
 
-gladllm_add_test(NAME test_request_profile
+gladllm_add_test(NAME test_gladllm_request_profile
     SOURCES test_request_profile.cpp
 )
 
-gladllm_add_test(NAME test_runtime_log
+gladllm_add_test(NAME test_gladllm_runtime_log
     SOURCES test_runtime_log.cpp
 )
 
-gladllm_add_test(NAME test_model_descriptor_json
+gladllm_add_test(NAME test_gladllm_model_descriptor_json
     SOURCES test_model_descriptor_json.cpp
+)
+
+gladllm_add_test(NAME test_gladllm_runtime_host
+    SOURCES test_runtime_host.cpp
 )
 
 # A test without an explicit TIMEOUT gets 300 s and a headless platform, so a
