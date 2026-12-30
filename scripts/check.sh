@@ -33,13 +33,14 @@ DO_CONFIGURE=0
 DO_BUILD=1
 DO_TESTS=1
 DO_FORMAT=1
+FORMAT_ONLY=0
 
 for arg in "$@"; do
     case "$arg" in
         --configure)   DO_CONFIGURE=1 ;;
         --no-tests)    DO_TESTS=0 ;;
         --no-format)   DO_FORMAT=0 ;;
-        --format-only) DO_CONFIGURE=0; DO_BUILD=0; DO_TESTS=0 ;;
+        --format-only) DO_CONFIGURE=0; DO_BUILD=0; DO_TESTS=0; FORMAT_ONLY=1 ;;
         -h|--help)     sed -n '2,/^$/p' "$0"; exit 0 ;;
         *)             echo "check.sh: unknown option '$arg' (try --help)" >&2; exit 2 ;;
     esac
@@ -77,9 +78,12 @@ fi
 if [ "$DO_FORMAT" -eq 1 ]; then
     say "Checking formatting"
     if command -v clang-format >/dev/null 2>&1; then
-        find "$ROOT/gladllm" "$ROOT/tests" \( -name '*.cpp' -o -name '*.h' \) -print0 \
+        find "$ROOT/gladllm" "$ROOT/tests" \( -name '*.cpp' -o -name '*.h' -o -name '*.mm' \) -print0 \
             | xargs -0 clang-format --dry-run --Werror
         echo "clang-format: clean"
+    elif [ "$FORMAT_ONLY" -eq 1 ]; then
+        echo "check.sh: clang-format is required for --format-only" >&2
+        exit 1
     else
         echo "clang-format not installed — SKIPPED (install LLVM to gate this)" >&2
     fi

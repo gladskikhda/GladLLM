@@ -1,9 +1,8 @@
 ---
-# Project C++ code style for GladOCR.
-# Run `clang-format -i` across src/ to normalize; CI enforces it (dry-run).
-Language:        Cpp
+# Project C++ code style for GladLLM.
+# Run `clang-format -i` across gladllm/ and tests/ to normalize; CI enforces it (dry-run).
 BasedOnStyle:    LLVM
-Standard:        c++17
+Standard:        c++20
 
 ColumnLimit:     200
 IndentWidth:     4

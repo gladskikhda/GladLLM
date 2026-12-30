@@ -2,12 +2,6 @@
 #
 #   format          every push/PR: clang-format check, no Qt, ~30 s
 #   build-and-test  workflow_dispatch only: configure -> build -> ctest
-#
-#   TODO(provision-qt): install Qt 6.10.3 into ${{ matrix.qt_prefix }} with
-#   jurplel/install-qt-action (aqtinstall; `cache: true`) and drop the
-#   QT_PREFIX_* placeholders below. Per host the arch is gcc_64 (Linux),
-#   macos (universal), and msvc2022_64 (Windows, plus ilammy/msvc-dev-cmd and
-#   vcpkg for ZLIB, triplet x64-windows).
 
 name: CI
 
@@ -49,33 +43,55 @@ jobs:
         include:
           - name: macOS
             os: macos-14
-            qt_prefix: ${{ github.workspace }}/Qt/6.10.3/macos
+            qt_host: mac
+            qt_target: desktop
+            qt_arch: clang_64
           - name: Linux
             os: ubuntu-24.04
-            qt_prefix: ${{ github.workspace }}/Qt/6.10.3/gcc_64
+            qt_host: linux
+            qt_target: desktop
+            qt_arch: linux_gcc_64
           - name: Windows
             os: windows-2022
-            qt_prefix: C:/Qt/6.10.3/msvc2022_64
+            qt_host: windows
+            qt_target: desktop
+            qt_arch: win64_msvc2022_64
 
     steps:
       - uses: actions/checkout@v4
 
-      # TODO(provision-qt): install Qt 6.10.3 into ${{ matrix.qt_prefix }}.
-      - name: Show the Qt prefix in use
-        shell: bash
-        run: echo "QT_PREFIX=${{ matrix.qt_prefix }}"
+      - name: Install Qt 6.10.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.3'
+          host: ${{ matrix.qt_host }}
+          target: ${{ matrix.qt_target }}
+          arch: ${{ matrix.qt_arch }}
+          modules: ''
+          cache: true
 
       - name: Toolchain (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgl1-mesa-dev clang-format
+          sudo apt-get install -y libgl1-mesa-dev libdbus-1-dev zlib1g-dev clang-format
 
       - name: Toolchain (macOS)
         if: runner.os == 'macOS'
         run: |
           brew install llvm
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+
+      - name: MSVC developer prompt (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install zlib via vcpkg (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          vcpkg install zlib:x64-windows
+          echo "CMAKE_TOOLCHAIN_FILE=$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
 
       - name: Configure, build, test, format check
         shell: bash
@@ -84,5 +100,5 @@ jobs:
           BUILD_TYPE: Debug
         run: |
           set -euo pipefail
-          export QT_PREFIX='${{ matrix.qt_prefix }}'
+          export QT_PREFIX="${Qt6_ROOT_DIR}"
           scripts/check.sh --configure
