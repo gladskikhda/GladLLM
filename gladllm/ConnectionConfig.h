@@ -10,6 +10,7 @@ struct ConnectionConfig {
     QString modelId;                                            ///< The alias the request names.
     int connectionTimeoutMs = 5000;                             ///< TCP connect phase only.
     int responseTimeoutMs = 300000;                             ///< Whole request, headers to last byte.
+    int slotId = -1;                                            ///< Parallel llama.cpp slot id (-1 = unassigned).
 };
 
 }  // namespace gladllm

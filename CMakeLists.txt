@@ -92,6 +92,7 @@ set(GLADLLM_PUBLIC_HEADERS
     gladllm/LaunchProfileStore.h
     gladllm/LlamaClient.h
     gladllm/LlamaServerProcess.h
+    gladllm/ManagedServerPool.h
     gladllm/MemoryEstimateReport.h
     gladllm/ModelCatalog.h
     gladllm/ModelDescriptor.h
@@ -159,6 +160,7 @@ qt_add_library(gladllm STATIC
     gladllm/LaunchProfileStore.cpp
     gladllm/LlamaClient.cpp
     gladllm/LlamaServerProcess.cpp
+    gladllm/ManagedServerPool.cpp
     gladllm/MemoryEstimateReport.cpp
     gladllm/ModelCatalog.cpp
     gladllm/ModelDescriptorJson.cpp

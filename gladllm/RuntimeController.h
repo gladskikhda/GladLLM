@@ -12,6 +12,7 @@
 
 #include "gladllm/ConnectionMode.h"
 #include "gladllm/ExternalEndpointResolver.h"
+#include "gladllm/ManagedServerPool.h"
 #include "gladllm/ResolvedConnection.h"
 #include "gladllm/RuntimeLocator.h"
 #include "gladllm/RuntimePaths.h"
@@ -93,6 +94,10 @@ public:
     // when no managed server runs (an external server's window is the user's).
     const ServerLaunchConfig &startedConfig() const { return m_startedConfig; }
     LlamaServerProcess *server() const { return m_server; }
+    int maxConcurrentServers() const { return m_pool.maxConcurrentServers(); }
+    void setMaxConcurrentServers(int maxServers);
+    QList<LlamaServerProcess *> servers() const { return m_pool.allProcesses(); }
+    LlamaServerProcess *serverForTask(const QString &task) const;
 
     bool orphanDetected() const { return m_orphan.isValid(); }
     QString orphanInfo() const;
@@ -168,23 +173,24 @@ private:
     QString modelBuildError(const QString &task) const;
     void beginRoleSwitch();
 
-    ResolvedConnection buildManagedConnection() const;
+    ResolvedConnection buildManagedConnection(ManagedServerPool::Slot *slot = nullptr, bool assignSlotId = false) const;
 
     void beginManagedResolve();
     void startResolveForRole(const QString &task);
     void completeResolve(ResolvedConnection conn);
     void failResolve(const QString &message, RuntimeError failure = RuntimeError::Unknown);
     void deliverCallbacks(const std::vector<PendingResolve> &callbacks, const ResolvedConnection &conn);
-    void onServerStateForResolve();
+    void onSlotStateChanged(ManagedServerPool::Slot *slot);
+    void onServerStateForResolve(ManagedServerPool::Slot *slot = nullptr);
     void cancelPendingRestart();
 
-    void fetchManagedModels();
-    void onModelsReply(QNetworkReply *reply, quint64 generation);
+    void fetchManagedModels(ManagedServerPool::Slot *slot = nullptr);
+    void onModelsReply(QNetworkReply *reply, quint64 generation, ManagedServerPool::Slot *slot);
 
     QString startServer(const QString &task);
     void finishStartServer(const QString &task, const QString &program, const ProbeResult &probe);
-    QString describeServerFailure() const;
-    RuntimeError serverFailureKind() const;
+    QString describeServerFailure(const LlamaServerProcess *server = nullptr) const;
+    RuntimeError serverFailureKind(const LlamaServerProcess *server = nullptr) const;
 
 signals:
     void stateChanged();
@@ -199,6 +205,8 @@ signals:
     void serverChanged();
 
 private:
+    ManagedServerPool m_pool;
+    ManagedServerPool::Slot *m_activeSlot = nullptr;
     LlamaServerProcess *m_server = nullptr;
     QMetaObject::Connection m_restartConn;
     SingleInstanceGuard *m_instanceGuard = nullptr;

@@ -14,6 +14,7 @@ struct ResolvedConnection {
     int connectionTimeoutMs = 0;
     int responseTimeoutMs = 0;
     int contextSize = 0;  // the server's context window; 0 = unknown
+    int slotId = -1;      // parallel llama.cpp slot id; -1 = unassigned
 
     QString error;
     RuntimeError failure = RuntimeError::None;  // what the error means, for the UI
@@ -28,6 +29,7 @@ struct ResolvedConnection {
             config.connectionTimeoutMs = connectionTimeoutMs;
         if (responseTimeoutMs > 0)
             config.responseTimeoutMs = responseTimeoutMs;
+        config.slotId = slotId;
         return config;
     }
 };

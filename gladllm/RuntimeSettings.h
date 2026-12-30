@@ -41,6 +41,7 @@ public:
 
     virtual int connectionTimeoutMs() const { return 5000; }
     virtual int responseTimeoutMs() const { return 600000; }
+    virtual int maxConcurrentServers() const { return 1; }
 
     virtual QStringList managedTasks() const = 0;
     virtual bool isManagedTask(const QString &task) const = 0;

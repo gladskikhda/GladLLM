@@ -218,6 +218,13 @@ gladllm_add_test(NAME test_gladllm_openai_stream
     SOURCES test_openai_stream.cpp
 )
 
+gladllm_add_test(NAME test_gladllm_managed_server_pool
+    SOURCES test_managed_server_pool.cpp
+)
+target_compile_definitions(test_gladllm_managed_server_pool PRIVATE
+    GLADLLM_MOCK_SERVER="$<TARGET_FILE:mock_llama_server>"
+)
+
 if(GLADLLM_WITH_QML)
     gladllm_add_test(NAME test_gladllm_qml_types
         SOURCES test_qml_types.cpp

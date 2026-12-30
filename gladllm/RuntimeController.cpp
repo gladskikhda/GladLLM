@@ -45,9 +45,10 @@ constexpr double kMemoryBudgetFactor = 0.9;
 }  // namespace
 
 RuntimeController::RuntimeController(RuntimeSettings &settings, LaunchProfileStore &launchProfiles, const TaskRegistry &tasks, const KnownModels &models, InstalledState *state, QObject *parent)
-    : QObject(parent), m_settings(settings), m_launchProfiles(launchProfiles), m_tasks(tasks), m_models(models), m_installedState(state), m_externalResolver(settings, this),
+    : QObject(parent), m_pool(this), m_settings(settings), m_launchProfiles(launchProfiles), m_tasks(tasks), m_models(models), m_installedState(state), m_externalResolver(settings, this),
       m_lastRuntimeRootDir(settings.runtimeRootDir()), m_lastRuntimeModelsDir(settings.runtimeModelsDir()), m_resolveRole(tasks.defaultTask()), m_startedRole(tasks.defaultTask())
 {
+    m_pool.setMaxConcurrentServers(m_settings.maxConcurrentServers());
     recomputeConfigValid();
     recomputeLaunchConfigDirty();
     recomputeTaskModels();
@@ -67,6 +68,18 @@ RuntimeController::RuntimeController(RuntimeSettings &settings, LaunchProfileSto
     // A saved launch profile is a launch-setting change like any other.
     connect(&m_launchProfiles, &LaunchProfileStore::profileChanged, this, &RuntimeController::recomputeLaunchConfigDirty);
     scanForOrphanedServer();
+}
+
+void RuntimeController::setMaxConcurrentServers(int maxServers)
+{
+    m_pool.setMaxConcurrentServers(maxServers);
+}
+
+LlamaServerProcess *RuntimeController::serverForTask(const QString &task) const
+{
+    const QString resolved = m_tasks.canonical(task);
+    const ManagedServerPool::Slot *slot = m_pool.slotForTask(resolved.isEmpty() ? task : resolved);
+    return slot ? slot->process : nullptr;
 }
 
 void RuntimeController::setSecretProvider(const SecretProvider &provider)
@@ -321,26 +334,10 @@ QString RuntimeController::roleMmprojPath(const QString &task) const
 
 bool RuntimeController::serverRunsRole(const QString &task) const
 {
-    const QString want = roleModelPath(task);
-    if (want.isEmpty())
-        return true;
-    if (m_startedConfig.modelPath.trimmed() != want || m_startedConfig.mmprojPath.trimmed() != roleMmprojPath(task))
-        return false;
-    if (task == m_startedRole)
-        return true;  // the running server is this task's own; changed launch settings are the restart banner's business
-
-    // One model for both roles: the same weights are already loaded, and the
-    // request parameters travel in the request body, so only the startup flags
-    // can force a reload. Comparing them is what keeps the same model from being
-    // loaded again between tasks — and what makes a task whose own layer differs
-    // (a wider context, a different KV type, a vision budget) get the server it
-    // asked for instead of the other task's.
-    // The alias is a label and stays out: the running one is what
-    // buildManagedConnection() reports and the request names.
     ServerLaunchConfig forRole = ServerLaunchConfig::fromSettings(m_settings, m_launchProfiles, task);
-    forRole.program = m_startedConfig.program;
-    forRole.modelAlias = m_startedConfig.modelAlias;
-    return forRole == m_startedConfig;
+    if (m_pool.maxConcurrentServers() > 1)
+        return m_pool.findMatchingSlot(forRole, task) != nullptr;
+    return ManagedServerPool::configsCompatible(m_startedConfig, m_startedRole, forRole, task);
 }
 
 QString RuntimeController::formatTaskMessage(TaskMessage kind, const QString &task, const QString &detail) const
@@ -478,11 +475,18 @@ void RuntimeController::ensureConnectionReady(QObject *context, const QString &t
     // per-block calls from the cache keeps them off the /v1/models round-trip;
     // every state transition or settings change clears it, and an in-flight
     // resolve follows the queue below.
-    if (!m_resolveInProgress && !m_switching && m_state == RuntimeState::Ready && !m_lockedOut && serverRunsRole(resolvedTask)) {
-        const auto cached = m_resolvedCache.constFind(resolvedTask);
-        if (cached != m_resolvedCache.constEnd()) {
-            onResolved(cached.value());
-            return;
+    if (!m_resolveInProgress && !m_switching && !m_lockedOut) {
+        ServerLaunchConfig forRole = ServerLaunchConfig::fromSettings(m_settings, m_launchProfiles, resolvedTask);
+        ManagedServerPool::Slot *match = m_pool.findMatchingSlot(forRole, resolvedTask);
+        if (match && match->process && match->process->state() == RuntimeState::Ready) {
+            const auto cached = m_resolvedCache.constFind(resolvedTask);
+            if (cached != m_resolvedCache.constEnd()) {
+                ResolvedConnection conn = cached.value();
+                conn.slotId = match->assignSlotId();
+                m_pool.touch(match);
+                onResolved(conn);
+                return;
+            }
         }
     }
 
@@ -513,10 +517,21 @@ void RuntimeController::startResolveForRole(const QString &task)
         return;
     }
 
-    const bool serverLive = m_state == RuntimeState::Ready || m_state == RuntimeState::Starting;
-    const bool switchNeeded = serverLive && !serverRunsRole(task);
+    const ServerLaunchConfig wanted = ServerLaunchConfig::fromSettings(m_settings, m_launchProfiles, task);
+    ManagedServerPool::Slot *match = m_pool.findMatchingSlot(wanted, task);
+    const bool hasFreeSlot =
+        static_cast<int>(m_pool.slotsList().size()) < m_pool.maxConcurrentServers() || std::any_of(
+                                                                                           m_pool.slotsList().cbegin(),
+                                                                                           m_pool.slotsList().cend(),
+                                                                                           [](const std::unique_ptr<ManagedServerPool::Slot> &s) {
+                                                                                               return !s->hasStartedConfig || !s->process || s->process->state() == RuntimeState::Stopped ||
+                                                                                                      s->process->state() == RuntimeState::Failed || s->process->state() == RuntimeState::NotConfigured;
+                                                                                           });
+    const bool serverLive = match != nullptr || !hasFreeSlot || (m_pool.maxConcurrentServers() == 1 && (m_state == RuntimeState::Ready || m_state == RuntimeState::Starting));
+    const bool switchNeeded = !match && serverLive && (m_pool.maxConcurrentServers() == 1 || !hasFreeSlot);
+    m_activeSlot = match;
 
-    if (!serverLive || switchNeeded) {
+    if (!serverLive || switchNeeded || (!match && m_pool.maxConcurrentServers() > 1)) {
         RuntimeError configFailure = RuntimeError::Unknown;
         const QString roleError = roleConfigError(task, &configFailure);
         if (!roleError.isEmpty()) {
@@ -540,9 +555,34 @@ void RuntimeController::startResolveForRole(const QString &task)
 
 void RuntimeController::beginManagedResolve()
 {
+    if (m_activeSlot && m_activeSlot->process) {
+        const RuntimeState slotState = m_activeSlot->process->state();
+        if (slotState == RuntimeState::Ready) {
+            fetchManagedModels(m_activeSlot);
+            return;
+        }
+        if (slotState == RuntimeState::Starting || slotState == RuntimeState::Stopping)
+            return;
+        setBusyState(AppBusyState::StartingRuntime);
+        const QString err = startServer(m_resolveRole);
+        if (!err.isEmpty()) {
+            setBusyState(AppBusyState::Idle);
+            failResolve(err, m_startFailure);
+        }
+        return;
+    } else if (m_pool.maxConcurrentServers() > 1) {
+        setBusyState(AppBusyState::StartingRuntime);
+        const QString err = startServer(m_resolveRole);
+        if (!err.isEmpty()) {
+            setBusyState(AppBusyState::Idle);
+            failResolve(err, m_startFailure);
+        }
+        return;
+    }
+
     switch (m_state) {
     case RuntimeState::Ready:
-        fetchManagedModels();
+        fetchManagedModels(m_activeSlot ? m_activeSlot : m_pool.primarySlot());
         break;
     case RuntimeState::Starting:
     case RuntimeState::Stopping:
@@ -612,27 +652,40 @@ void RuntimeController::failResolve(const QString &message, RuntimeError failure
     completeResolve(std::move(fail));
 }
 
-void RuntimeController::onServerStateForResolve()
+void RuntimeController::onSlotStateChanged(ManagedServerPool::Slot *slot)
 {
+    if (!slot || !slot->process)
+        return;
+    if (slot->id == 0)
+        setState(slot->process->state());
+    if (m_resolveInProgress && m_activeSlot && slot != m_activeSlot)
+        return;
+    onServerStateForResolve(slot);
+}
+
+void RuntimeController::onServerStateForResolve(ManagedServerPool::Slot *slot)
+{
+    ManagedServerPool::Slot *effective = slot ? slot : (m_activeSlot ? m_activeSlot : m_pool.primarySlot());
+    const RuntimeState effectiveState = (effective && effective->process) ? effective->process->state() : m_state;
     if (!m_resolveInProgress) {
         m_switching = false;
-        if (m_state == RuntimeState::Ready || m_state == RuntimeState::Stopped || m_state == RuntimeState::Failed)
+        if (effectiveState == RuntimeState::Ready || effectiveState == RuntimeState::Stopped || effectiveState == RuntimeState::Failed)
             setBusyState(AppBusyState::Idle);
         return;
     }
-    if (m_state == RuntimeState::Ready) {
-        fetchManagedModels();
-    } else if (m_state == RuntimeState::Failed) {
+    if (effectiveState == RuntimeState::Ready) {
+        fetchManagedModels(effective);
+    } else if (effectiveState == RuntimeState::Failed) {
         if (m_switching) {
             m_switching = false;
             beginManagedResolve();
             return;
         }
         setBusyState(AppBusyState::Idle);
-        failResolve(describeServerFailure(), serverFailureKind());
-    } else if (m_state == RuntimeState::Stopping || m_state == RuntimeState::Stopped) {
+        failResolve(describeServerFailure(effective ? effective->process : m_server), serverFailureKind(effective ? effective->process : m_server));
+    } else if (effectiveState == RuntimeState::Stopping || effectiveState == RuntimeState::Stopped) {
         if (m_switching) {
-            if (m_state == RuntimeState::Stopped) {
+            if (effectiveState == RuntimeState::Stopped) {
                 m_switching = false;
                 beginManagedResolve();
             }
@@ -649,53 +702,60 @@ void RuntimeController::beginRoleSwitch()
     setBusyState(AppBusyState::StartingRuntime);
     setLoadProgressPercent(-1);
     setStatusMessage(formatTaskMessage(TaskMessage::SwitchingToModel, m_resolveRole));
-    if (!m_server) {
+    const ServerLaunchConfig wanted = ServerLaunchConfig::fromSettings(m_settings, m_launchProfiles, m_resolveRole);
+    ManagedServerPool::Slot *target = m_pool.acquireSlotFor(wanted, m_resolveRole);
+    m_activeSlot = target;
+    if (!target || !target->process) {
         m_switching = false;
         beginManagedResolve();
         return;
     }
-    m_server->stop();  // Stopped → onServerStateForResolve → beginManagedResolve
+    target->process->stop();  // Stopped → onServerStateForResolve → beginManagedResolve
 }
 
-ResolvedConnection RuntimeController::buildManagedConnection() const
+ResolvedConnection RuntimeController::buildManagedConnection(ManagedServerPool::Slot *slot, bool assignSlotId) const
 {
+    ManagedServerPool::Slot *effective = slot ? slot : (m_activeSlot ? m_activeSlot : m_pool.primarySlot());
+    LlamaServerProcess *proc = effective ? effective->process : m_server;
+    const ServerLaunchConfig &cfg = effective && effective->hasStartedConfig ? effective->startedConfig : m_startedConfig;
+    const QString &role = effective && !effective->startedTask.isEmpty() ? effective->startedTask : m_startedRole;
+
     ResolvedConnection conn;
-    const int port = m_server ? m_server->resolvedPort() : m_settings.launchPort();
+    const int port = proc ? proc->resolvedPort() : m_settings.launchPort();
     QUrl url;
     url.setScheme(QStringLiteral("http"));
     url.setHost(m_settings.launchHost());
     url.setPort(port);
     conn.baseUrl = url.toString();
-    // A server this process spawned authenticates with its per-start token; a
-    // server adopted from a previous run carries the token of its own start in
-    // owner.json, and a record without one (an older build, a hand start) gets
-    // keyless requests.
-    if (m_server) {
-        conn.apiKey = m_server->authToken();
+    if (proc) {
+        conn.apiKey = proc->authToken();
     } else {
         const RuntimePaths paths = m_installedState ? m_installedState->paths() : currentPaths();
-        conn.apiKey = ServerOwner::read(QDir(paths.runtimeDir()).filePath(QStringLiteral("owner.json"))).token;
+        conn.apiKey = ServerOwner::read(ManagedServerPool::ownerFilePath(paths, effective ? effective->id : 0)).token;
     }
-    if (!m_startedConfig.modelAlias.isEmpty())
-        conn.modelId = m_startedConfig.modelAlias;
-    else if (const ModelTaskBinding *binding = m_models.binding(m_settings.modelIdForTask(m_startedRole), m_startedRole))
+    if (!cfg.modelAlias.isEmpty())
+        conn.modelId = cfg.modelAlias;
+    else if (const ModelTaskBinding *binding = m_models.binding(m_settings.modelIdForTask(role), role))
         conn.modelId = binding->alias;
     if (conn.modelId.isEmpty())
         conn.modelId = managedAlias();
     conn.connectionTimeoutMs = m_settings.connectionTimeoutMs();
     conn.responseTimeoutMs = m_settings.responseTimeoutMs();
+    if (assignSlotId && effective)
+        conn.slotId = effective->assignSlotId();
     return conn;
 }
 
-void RuntimeController::fetchManagedModels()
+void RuntimeController::fetchManagedModels(ManagedServerPool::Slot *slot)
 {
     if (m_modelsReply) {
         m_modelsReply->disconnect(this);
         m_modelsReply->abort();
         m_modelsReply.clear();
     }
+    ManagedServerPool::Slot *effective = slot ? slot : (m_activeSlot ? m_activeSlot : m_pool.primarySlot());
     const quint64 generation = ++m_modelsGeneration;
-    const ResolvedConnection conn = buildManagedConnection();
+    const ResolvedConnection conn = buildManagedConnection(effective, false);
     m_modelsBaseUrl = conn.baseUrl;
     if (!m_modelsNet)
         m_modelsNet = new QNetworkAccessManager(this);
@@ -707,10 +767,10 @@ void RuntimeController::fetchManagedModels()
     QNetworkRequest req = HttpClient::makeRequest(QUrl(m_modelsBaseUrl + QStringLiteral("/v1/models")), options);
     QNetworkReply *reply = m_modelsNet->get(req);
     m_modelsReply = reply;
-    connect(reply, &QNetworkReply::finished, this, [this, reply, generation]() { onModelsReply(reply, generation); });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, generation, effective]() { onModelsReply(reply, generation, effective); });
 }
 
-void RuntimeController::onModelsReply(QNetworkReply *reply, quint64 generation)
+void RuntimeController::onModelsReply(QNetworkReply *reply, quint64 generation, ManagedServerPool::Slot *slot)
 {
     if (m_modelsReply == reply)
         m_modelsReply.clear();
@@ -740,7 +800,7 @@ void RuntimeController::onModelsReply(QNetworkReply *reply, quint64 generation)
         return;
     }
 
-    const QString alias = buildManagedConnection().modelId;
+    const QString alias = buildManagedConnection(slot, false).modelId;
     QString modelId;
     for (const QJsonValue &v : data) {
         if (v.toObject().value(QStringLiteral("id")).toString() == alias) {
@@ -751,22 +811,24 @@ void RuntimeController::onModelsReply(QNetworkReply *reply, quint64 generation)
     if (modelId.isEmpty())
         modelId = data.first().toObject().value(QStringLiteral("id")).toString();
 
-    ResolvedConnection conn = buildManagedConnection();
+    ResolvedConnection conn = buildManagedConnection(slot, true);
     conn.modelId = modelId;
+    m_pool.touch(slot);
     setBusyState(AppBusyState::Idle);
     completeResolve(std::move(conn));
 }
 
-QString RuntimeController::describeServerFailure() const
+QString RuntimeController::describeServerFailure(const LlamaServerProcess *server) const
 {
-    return ServerDiagnostics::describeServerFailure(m_server);
+    return ServerDiagnostics::describeServerFailure(server ? server : m_server);
 }
 
-RuntimeError RuntimeController::serverFailureKind() const
+RuntimeError RuntimeController::serverFailureKind(const LlamaServerProcess *server) const
 {
-    if (!m_server)
+    const LlamaServerProcess *effective = server ? server : m_server;
+    if (!effective)
         return RuntimeError::ServerStartFailed;
-    return ServerDiagnostics::classifyServerError(m_server->lastError());
+    return ServerDiagnostics::classifyServerError(effective->lastError());
 }
 
 QString RuntimeController::startServer()
@@ -796,7 +858,7 @@ QString RuntimeController::startServer(const QString &task)
     if (m_lockedOut)
         return refuse(tr("Another instance is already running"), RuntimeError::InstanceRunning);
 
-    if (m_server && (m_server->state() == RuntimeState::Starting || m_server->state() == RuntimeState::Ready || m_server->state() == RuntimeState::Stopping))
+    if (m_pool.maxConcurrentServers() == 1 && m_server && (m_server->state() == RuntimeState::Starting || m_server->state() == RuntimeState::Ready || m_server->state() == RuntimeState::Stopping))
         return refuse(tr("Server is already running"), RuntimeError::ServerStartFailed);
 
     const QString launchHost = m_settings.launchHost();
@@ -853,58 +915,75 @@ void RuntimeController::finishStartServer(const QString &task, const QString &pr
     cfg.program = program;
     QStringList args = cfg.toArguments(probe.capabilities);
 
+    ManagedServerPool::Slot *slot = m_pool.acquireSlotFor(cfg, task);
+    m_activeSlot = slot;
+
     LlamaServerProcess::Options opts;
     opts.program = program;
     opts.arguments = args;
     opts.workingDirectory = fi.absolutePath();
     opts.host = m_settings.launchHost();
-    opts.port = m_settings.launchPort();
+    opts.port = m_pool.portForSlot(slot, m_settings.launchPort());
     opts.startupTimeoutMs = m_settings.startupTimeoutMs();
     opts.autoRestart = m_settings.autoRestart();
-    opts.logFile = paths.serverLogPath();
-    opts.ownerJsonPath = QDir(paths.runtimeDir()).filePath(QStringLiteral("owner.json"));
+    opts.logFile = ManagedServerPool::logFilePath(paths, slot->id);
+    opts.ownerJsonPath = ManagedServerPool::ownerFilePath(paths, slot->id);
     opts.stopOnExit = m_settings.stopOnExit();
 
-    if (!m_server) {
-        m_server = new LlamaServerProcess(opts, this);
-        connect(m_server, &LlamaServerProcess::stateChanged, this, [this]() {
-            setState(m_server->state());
-            onServerStateForResolve();
-        });
-        connect(m_server, &LlamaServerProcess::statusMessageChanged, this, [this]() { setStatusMessage(m_server->statusMessage()); });
-        connect(m_server, &LlamaServerProcess::loadProgressChanged, this, [this]() { setLoadProgressPercent(m_server->loadProgressPercent()); });
-        emit serverChanged();
+    if (!slot->process) {
+        slot->process = new LlamaServerProcess(opts, this);
+        connect(slot->process, &LlamaServerProcess::stateChanged, this, [this, slot]() { onSlotStateChanged(slot); });
+        if (slot->id == 0) {
+            m_server = slot->process;
+            connect(m_server, &LlamaServerProcess::statusMessageChanged, this, [this]() { setStatusMessage(m_server->statusMessage()); });
+            connect(m_server, &LlamaServerProcess::loadProgressChanged, this, [this]() { setLoadProgressPercent(m_server->loadProgressPercent()); });
+            emit serverChanged();
+        }
     } else {
-        m_server->setOptions(opts);
+        slot->process->setOptions(opts);
     }
 
     setBusyState(AppBusyState::StartingRuntime);
     setLoadProgressPercent(-1);
     const quint64 resolveGen = m_resolveGeneration;
-    m_startedConfig = cfg;
-    m_startedConfig.program = program;
-    m_startedRole = task;
-    m_hasStartedConfig = true;
-    const QString err = m_server->start();
+    slot->startedConfig = cfg;
+    slot->startedConfig.program = program;
+    slot->startedTask = task;
+    slot->hasStartedConfig = true;
+    slot->parallelSlots = ManagedServerPool::parallelSlotCount(cfg);
+    slot->nextSlotIndex = 0;
+    m_pool.touch(slot);
+    if (slot->id == 0) {
+        m_startedConfig = slot->startedConfig;
+        m_startedRole = task;
+        m_hasStartedConfig = true;
+    }
+    const QString err = slot->process->start();
     if (!err.isEmpty()) {
-        m_hasStartedConfig = false;
+        slot->hasStartedConfig = false;
+        if (slot->id == 0) {
+            m_hasStartedConfig = false;
+            setState(RuntimeState::Failed);
+        }
         setBusyState(AppBusyState::Idle);
-        setState(RuntimeState::Failed);
         setStatusMessage(err);
         if (m_resolveInProgress && m_resolveGeneration == resolveGen)
             failResolve(err, RuntimeError::ServerStartFailed);
         return;
     }
-    if (m_server->state() == RuntimeState::Failed) {
-        m_hasStartedConfig = false;
+    if (slot->process->state() == RuntimeState::Failed) {
+        slot->hasStartedConfig = false;
+        if (slot->id == 0)
+            m_hasStartedConfig = false;
         setBusyState(AppBusyState::Idle);
-        const QString fail = describeServerFailure();
+        const QString fail = describeServerFailure(slot->process);
         setStatusMessage(fail);
         if (m_resolveInProgress && m_resolveGeneration == resolveGen)
-            failResolve(fail, serverFailureKind());
+            failResolve(fail, serverFailureKind(slot->process));
         return;
     }
-    setState(RuntimeState::Starting);
+    if (slot->id == 0)
+        setState(RuntimeState::Starting);
     recomputeLaunchConfigDirty();
     setStatusMessage(tr("Starting server…"));
 }
@@ -918,11 +997,11 @@ void RuntimeController::stopServer()
         m_modelsReply->abort();
         m_modelsReply.clear();
     }
-    if (!m_server)
+    if (m_pool.allProcesses().isEmpty())
         return;
     cancelPendingRestart();
     setBusyState(AppBusyState::StoppingRuntime);
-    m_server->stop();
+    m_pool.stopAll();
     setLoadProgressPercent(-1);
     setBusyState(AppBusyState::Idle);
 }
@@ -1027,9 +1106,10 @@ void RuntimeController::cancelPendingStart()
     m_deferredResolves.clear();
 
     if (m_resolveInProgress) {
+        ManagedServerPool::Slot *slot = m_activeSlot ? m_activeSlot : m_pool.primarySlot();
         failResolve(message);
-        if (m_server && m_server->state() == RuntimeState::Starting) {
-            m_server->stop();
+        if (slot && slot->process && slot->process->state() == RuntimeState::Starting) {
+            slot->process->stop();
             setLoadProgressPercent(-1);
         }
     }
@@ -1050,14 +1130,12 @@ void RuntimeController::shutdownSync()
         m_modelsReply.clear();
     }
     cancelPendingRestart();
-    if (m_server)
-        m_server->shutdownSync(kShutdownTimeoutMs);
+    m_pool.shutdownAllSync(kShutdownTimeoutMs);
 }
 
 void RuntimeController::retranslate()
 {
-    if (m_server)
-        m_server->retranslate();
+    m_pool.retranslateAll();
 }
 
 }  // namespace gladllm
