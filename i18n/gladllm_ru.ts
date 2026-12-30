@@ -33,6 +33,11 @@
         <source>The server refused the request (HTTP 401): the API key was not sent, or it was not accepted.</source>
         <translation>Сервер отказал в запросе (HTTP 401): ключ не отправлен или не принят.</translation>
     </message>
+    <message>
+        <location filename="../gladllm/LlamaClient.cpp" line="463" />
+        <source>Expected text/event-stream response from %1</source>
+        <translation>Ожидался ответ text/event-stream от %1</translation>
+    </message>
 </context>
 <context>
     <name>QObject</name>
@@ -701,6 +706,89 @@
     </message>
 </context>
 <context>
+    <name>SecretStore</name>
+    <message>
+        <source>The secret has no name</source>
+        <translation>У секрета не указано имя</translation>
+    </message>
+    <message>
+        <source>The secret store took the key but did not give it back</source>
+        <translation>Хранилище секретов приняло ключ, но не вернуло его</translation>
+    </message>
+    <message>
+        <source>No OS secret store backend was compiled in</source>
+        <translation>Бэкенд системного хранилища секретов не включён в сборку</translation>
+    </message>
+    <message>
+        <source>The Keychain refused access to %1 — allow it or delete the item and enter the key again</source>
+        <translation>Связка ключей отклонила доступ к %1 — разрешите его или удалите запись и введите ключ заново</translation>
+    </message>
+    <message>
+        <source>The Keychain is locked — unlock it and try again</source>
+        <translation>Связка ключей заблокирована — разблокируйте её и повторите попытку</translation>
+    </message>
+    <message>
+        <source>Keychain error %1: %2</source>
+        <translation>Ошибка связки ключей %1: %2</translation>
+    </message>
+    <message>
+        <source>The macOS Keychain is not available</source>
+        <translation>Связка ключей macOS недоступна</translation>
+    </message>
+    <message>
+        <source>The Keychain has no such key</source>
+        <translation>В связке ключей нет такого ключа</translation>
+    </message>
+    <message>
+        <source>The Keychain item is not a password</source>
+        <translation>Запись связки ключей не является паролем</translation>
+    </message>
+    <message>
+        <source>Credential Manager: there is no such key</source>
+        <translation>Диспетчер учётных данных: такого ключа нет</translation>
+    </message>
+    <message>
+        <source>Credential Manager: error %1</source>
+        <translation>Диспетчер учётных данных: ошибка %1</translation>
+    </message>
+    <message>
+        <source>Secret Service: the collection could not be unlocked</source>
+        <translation>Secret Service: не удалось разблокировать коллекцию</translation>
+    </message>
+    <message>
+        <source>The keyring is locked — unlock it and try again</source>
+        <translation>Хранилище ключей заблокировано — разблокируйте его и повторите попытку</translation>
+    </message>
+    <message>
+        <source>Secret Service: the search failed</source>
+        <translation>Secret Service: ошибка поиска</translation>
+    </message>
+    <message>
+        <source>Secret Service: there is no such key</source>
+        <translation>Secret Service: такого ключа нет</translation>
+    </message>
+    <message>
+        <source>No secret service on the session bus</source>
+        <translation>Служба Secret Service недоступна на сеансовой шине</translation>
+    </message>
+    <message>
+        <source>Secret Service: the session could not be opened</source>
+        <translation>Secret Service: не удалось открыть сеанс</translation>
+    </message>
+    <message>
+        <source>Secret Service: the key could not be read</source>
+        <translation>Secret Service: не удалось прочитать ключ</translation>
+    </message>
+    <message>
+        <source>Secret Service: the key could not be stored</source>
+        <translation>Secret Service: не удалось сохранить ключ</translation>
+    </message>
+    <message>
+        <source>Secret Service: the key could not be deleted</source>
+        <translation>Secret Service: не удалось удалить ключ</translation>
+    </message>
+</context>
+<context>
     <name>gladllm::ConnectionProbe</name>
     <message>
         <location filename="../gladllm/ConnectionProbe.cpp" line="52" />
@@ -711,6 +799,11 @@
         <location filename="../gladllm/ConnectionProbe.cpp" line="57" />
         <source>The address is not a valid URL</source>
         <translation>Адрес не похож на URL</translation>
+    </message>
+    <message>
+        <location filename="../gladllm/ConnectionProbe.cpp" line="93" />
+        <source>The system secret store did not give the API key</source>
+        <translation>Системное хранилище ключей не выдало API-ключ</translation>
     </message>
     <message>
         <location filename="../gladllm/ConnectionProbe.cpp" line="114" />
@@ -985,7 +1078,7 @@
     <message>
         <location filename="../gladllm/RuntimeController.cpp" line="837" />
         <source>Server advertised no models via /v1/models. Select a model in Settings → Models</source>
-        <translation>Сервер не вернул модели в /v1/models. Выберите модель в Settings → Models</translation>
+        <translation>Сервер не вернул модели в /v1/models. Выберите модель в Настройки → Модели</translation>
     </message>
     <message>
         <location filename="../gladllm/RuntimeController.cpp" line="866" />
