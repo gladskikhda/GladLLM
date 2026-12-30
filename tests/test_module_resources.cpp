@@ -99,6 +99,10 @@ private slots:
             {"gladllm::ReleaseCatalog", "No releases parsed", "Релизы не распознаны"},
             {"gladllm::ModelPresetCatalog", "user preset catalog", "пользовательский каталог пресетов"},
             {"gladllm::RuntimePaths", "Unable to create directory: %1", "Не удалось создать папку: %1"},
+            {"gladllm::ServerDiagnostics", "Port is busy. Change the port or enable auto-pick", "Порт занят. Измените порт или включите авто-подбор"},
+            {"gladllm::ExternalEndpointResolver",
+             "The API key is in the system secret store, but the store did not give it: %1",
+             "Ключ API лежит в системном хранилище секретов, но хранилище его не отдало: %1"},
         };
 
         for (const Case &c : cases)

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "gladllm/ConnectionMode.h"
+#include "gladllm/ExternalEndpointResolver.h"
 #include "gladllm/ResolvedConnection.h"
 #include "gladllm/RuntimeLocator.h"
 #include "gladllm/RuntimePaths.h"
@@ -167,8 +168,6 @@ private:
     QString modelBuildError(const QString &task) const;
     void beginRoleSwitch();
 
-    ResolvedConnection resolveExternal(const QString &task) const;
-    void resolveExternalReady(QObject *context, const QString &task, const std::function<void(const ResolvedConnection &)> &onResolved);
     ResolvedConnection buildManagedConnection() const;
 
     void beginManagedResolve();
@@ -186,8 +185,6 @@ private:
     void finishStartServer(const QString &task, const QString &program, const ProbeResult &probe);
     QString describeServerFailure() const;
     RuntimeError serverFailureKind() const;
-    static QString translateServerLine(const QString &line);
-    static RuntimeError classifyServerLine(const QString &line);
 
 signals:
     void stateChanged();
@@ -210,7 +207,7 @@ private:
     const TaskRegistry &m_tasks;
     const KnownModels &m_models;
     InstalledState *m_installedState = nullptr;
-    SecretProvider m_secretProvider;
+    ExternalEndpointResolver m_externalResolver;
     TaskMessageHandler m_taskMessageHandler;
     QString m_lastRuntimeRootDir;
     QString m_lastRuntimeModelsDir;
@@ -227,16 +224,11 @@ private:
     // served without the /v1/models round-trip until a state transition or
     // any settings change clears them.
     QHash<QString, ResolvedConnection> m_resolvedCache;
-    // The context window of the external server's models, keyed by the server:
-    // the app needs it to keep a request inside the window (ADR 193), and the
-    // server publishes it in /v1/models.
-    QHash<QString, QHash<QString, int>> m_externalContextSizes;
     bool m_switching = false;
     bool m_resolveInProgress = false;
     QNetworkAccessManager *m_modelsNet = nullptr;
     QPointer<QNetworkReply> m_modelsReply;
     quint64 m_modelsGeneration = 0;
-    quint64 m_cacheEpoch = 0;
     quint64 m_resolveGeneration = 0;
     QString m_modelsBaseUrl;
     ServerLaunchConfig m_startedConfig;

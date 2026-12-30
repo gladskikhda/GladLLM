@@ -300,6 +300,14 @@
         </message>
     </context>
     <context>
+        <name>gladllm::ExternalEndpointResolver</name>
+        <message>
+            <location filename="../gladllm/RuntimeController.cpp" line="528" />
+            <source>The API key is in the system secret store, but the store did not give it: %1</source>
+            <translation>Ключ API лежит в системном хранилище секретов, но хранилище его не отдало: %1</translation>
+        </message>
+    </context>
+    <context>
         <name>gladllm::InstallTransaction</name>
         <message>
             <location filename="../gladllm/InstallTransaction.cpp" line="174" />
@@ -985,11 +993,6 @@
             <translation>%1 требует llama.cpp %2 или новее (эта сборка — %3) — обновите рантайм в Настройки → Рантайм</translation>
         </message>
         <message>
-            <location filename="../gladllm/RuntimeController.cpp" line="528" />
-            <source>The API key is in the system secret store, but the store did not give it: %1</source>
-            <translation>Ключ API лежит в системном хранилище секретов, но хранилище его не отдало: %1</translation>
-        </message>
-        <message>
             <location filename="../gladllm/RuntimeController.cpp" line="575" />
             <source>Unknown task: %1</source>
             <translation>Неизвестная задача: %1</translation>
@@ -1023,51 +1026,6 @@
             <location filename="../gladllm/RuntimeController.cpp" line="837" />
             <source>Server advertised no models via /v1/models. Select a model in Settings → Models</source>
             <translation>Сервер не вернул модели в /v1/models. Выберите модель в Настройки → Модели</translation>
-        </message>
-        <message>
-            <location filename="../gladllm/RuntimeController.cpp" line="866" />
-            <source>Server failed</source>
-            <translation>Сбой сервера</translation>
-        </message>
-        <message>
-            <location filename="../gladllm/RuntimeController.cpp" line="899" />
-            <source>Port is busy. Change the port or enable auto-pick</source>
-            <translation>Порт занят. Измените порт или включите авто-подбор</translation>
-        </message>
-        <message>
-            <location filename="../gladllm/RuntimeController.cpp" line="901" />
-            <source>The server rejected an argument that is not supported by your build</source>
-            <translation>Сервер отверг аргумент, не поддерживаемый вашей сборкой</translation>
-        </message>
-        <message>
-            <location filename="../gladllm/RuntimeController.cpp" line="903" />
-            <source>Model file not found. Re-check the model path in Settings</source>
-            <translation>Файл модели не найден. Проверьте путь к модели в настройках</translation>
-        </message>
-        <message>
-            <location filename="../gladllm/RuntimeController.cpp" line="905" />
-            <source>Not enough VRAM. Lower --n-gpu-layers or --ctx-size</source>
-            <translation>Недостаточно VRAM. Уменьшите --n-gpu-layers или --ctx-size</translation>
-        </message>
-        <message>
-            <location filename="../gladllm/RuntimeController.cpp" line="907" />
-            <source>CUDA runtime not installed. Install the CUDA archive or pick CPU/Vulkan</source>
-            <translation>CUDA runtime не установлен. Установите CUDA-архив или выберите CPU/Vulkan</translation>
-        </message>
-        <message>
-            <location filename="../gladllm/RuntimeController.cpp" line="909" />
-            <source>Vulkan is unavailable; pick a different backend</source>
-            <translation>Vulkan недоступен; выберите другой backend</translation>
-        </message>
-        <message>
-            <location filename="../gladllm/RuntimeController.cpp" line="911" />
-            <source>This GGUF format is not supported by your llama.cpp build</source>
-            <translation>Формат GGUF не поддерживается вашей сборкой llama.cpp</translation>
-        </message>
-        <message>
-            <location filename="../gladllm/RuntimeController.cpp" line="913" />
-            <source>Server did not respond in time; see the log below</source>
-            <translation>Сервер не ответил вовремя; смотрите журнал ниже</translation>
         </message>
         <message>
             <location filename="../gladllm/RuntimeController.cpp" line="921" />
@@ -1340,6 +1298,54 @@
             <location filename="../gladllm/RuntimePaths.cpp" line="83" />
             <source>Unable to create directory: %1</source>
             <translation>Не удалось создать папку: %1</translation>
+        </message>
+    </context>
+    <context>
+        <name>gladllm::ServerDiagnostics</name>
+        <message>
+            <location filename="../gladllm/RuntimeController.cpp" line="866" />
+            <source>Server failed</source>
+            <translation>Сбой сервера</translation>
+        </message>
+        <message>
+            <location filename="../gladllm/RuntimeController.cpp" line="899" />
+            <source>Port is busy. Change the port or enable auto-pick</source>
+            <translation>Порт занят. Измените порт или включите авто-подбор</translation>
+        </message>
+        <message>
+            <location filename="../gladllm/RuntimeController.cpp" line="901" />
+            <source>The server rejected an argument that is not supported by your build</source>
+            <translation>Сервер отверг аргумент, не поддерживаемый вашей сборкой</translation>
+        </message>
+        <message>
+            <location filename="../gladllm/RuntimeController.cpp" line="903" />
+            <source>Model file not found. Re-check the model path in Settings</source>
+            <translation>Файл модели не найден. Проверьте путь к модели в настройках</translation>
+        </message>
+        <message>
+            <location filename="../gladllm/RuntimeController.cpp" line="905" />
+            <source>Not enough VRAM. Lower --n-gpu-layers or --ctx-size</source>
+            <translation>Недостаточно VRAM. Уменьшите --n-gpu-layers или --ctx-size</translation>
+        </message>
+        <message>
+            <location filename="../gladllm/RuntimeController.cpp" line="907" />
+            <source>CUDA runtime not installed. Install the CUDA archive or pick CPU/Vulkan</source>
+            <translation>CUDA runtime не установлен. Установите CUDA-архив или выберите CPU/Vulkan</translation>
+        </message>
+        <message>
+            <location filename="../gladllm/RuntimeController.cpp" line="909" />
+            <source>Vulkan is unavailable; pick a different backend</source>
+            <translation>Vulkan недоступен; выберите другой backend</translation>
+        </message>
+        <message>
+            <location filename="../gladllm/RuntimeController.cpp" line="911" />
+            <source>This GGUF format is not supported by your llama.cpp build</source>
+            <translation>Формат GGUF не поддерживается вашей сборкой llama.cpp</translation>
+        </message>
+        <message>
+            <location filename="../gladllm/RuntimeController.cpp" line="913" />
+            <source>Server did not respond in time; see the log below</source>
+            <translation>Сервер не ответил вовремя; смотрите журнал ниже</translation>
         </message>
     </context>
     <context>

@@ -75,6 +75,7 @@ set(GLADLLM_PUBLIC_HEADERS
     gladllm/DownloadGroup.h
     gladllm/DownloadManager.h
     gladllm/DownloadTask.h
+    gladllm/ExternalEndpointResolver.h
     gladllm/FileDigest.h
     gladllm/HardwareInfo.h
     gladllm/HostInfo.h
@@ -91,6 +92,7 @@ set(GLADLLM_PUBLIC_HEADERS
     gladllm/LaunchProfileStore.h
     gladllm/LlamaClient.h
     gladllm/LlamaServerProcess.h
+    gladllm/MemoryEstimateReport.h
     gladllm/ModelCatalog.h
     gladllm/ModelDescriptor.h
     gladllm/ModelDescriptorJson.h
@@ -123,6 +125,7 @@ set(GLADLLM_PUBLIC_HEADERS
     gladllm/SecretProvider.h
     gladllm/SecretStore.h
     gladllm/ServerCapabilities.h
+    gladllm/ServerDiagnostics.h
     gladllm/ServerLaunchConfig.h
     gladllm/ServerOwner.h
     gladllm/SingleInstanceGuard.h
@@ -139,6 +142,7 @@ qt_add_library(gladllm STATIC
     gladllm/DownloadGroup.cpp
     gladllm/DownloadManager.cpp
     gladllm/DownloadTask.cpp
+    gladllm/ExternalEndpointResolver.cpp
     gladllm/FileDigest.cpp
     gladllm/HardwareInfo.cpp
     gladllm/HostInfo.cpp
@@ -155,6 +159,7 @@ qt_add_library(gladllm STATIC
     gladllm/LaunchProfileStore.cpp
     gladllm/LlamaClient.cpp
     gladllm/LlamaServerProcess.cpp
+    gladllm/MemoryEstimateReport.cpp
     gladllm/ModelCatalog.cpp
     gladllm/ModelDescriptorJson.cpp
     gladllm/ModelInstaller.cpp
@@ -177,6 +182,7 @@ qt_add_library(gladllm STATIC
     gladllm/RuntimeLocator.cpp
     gladllm/RuntimePaths.cpp
     gladllm/ServerCapabilities.cpp
+    gladllm/ServerDiagnostics.cpp
     gladllm/ServerLaunchConfig.cpp
     gladllm/ServerOwner.cpp
     gladllm/SecretStore.cpp

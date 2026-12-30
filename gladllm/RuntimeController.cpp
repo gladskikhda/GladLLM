@@ -12,11 +12,8 @@
 #include <QVariantMap>
 
 #include <algorithm>
-#include <optional>
 #include <utility>
 
-#include "gladllm/ByteSize.h"
-#include "gladllm/HardwareInfo.h"
 #include "gladllm/HostInfo.h"
 #include "gladllm/HttpClient.h"
 #include "gladllm/InstalledState.h"
@@ -24,6 +21,7 @@
 #include "gladllm/LaunchProfile.h"
 #include "gladllm/LaunchProfileStore.h"
 #include "gladllm/LlamaServerProcess.h"
+#include "gladllm/MemoryEstimateReport.h"
 #include "gladllm/ModelMemoryEstimator.h"
 #include "gladllm/ProcessGuard.h"
 #include "gladllm/RuntimeController.h"
@@ -31,6 +29,7 @@
 #include "gladllm/RuntimePaths.h"
 #include "gladllm/RuntimeSettings.h"
 #include "gladllm/ServerCapabilities.h"
+#include "gladllm/ServerDiagnostics.h"
 #include "gladllm/ServerLaunchConfig.h"
 #include "gladllm/ServerOwner.h"
 #include "gladllm/SingleInstanceGuard.h"
@@ -39,83 +38,15 @@
 namespace gladllm {
 
 namespace {
-constexpr int kModelsRequestTimeoutMs = 10000;   // /v1/models query
-constexpr int kExternalContextTimeoutMs = 3000;  // the external server's model list
-constexpr int kProbeTimeoutMs = 120000;          // RuntimeLocator::probeCached (cold Metal cache)
-constexpr int kShutdownTimeoutMs = 5000;         // shutdownSync grace
+constexpr int kModelsRequestTimeoutMs = 10000;  // /v1/models query
+constexpr int kProbeTimeoutMs = 120000;         // RuntimeLocator::probeCached (cold Metal cache)
+constexpr int kShutdownTimeoutMs = 5000;        // shutdownSync grace
 constexpr double kMemoryBudgetFactor = 0.9;
-
-// The managed server may listen only where the other machines cannot reach
-// it; the launch host is compared by its host part ("host:port" and bracketed
-// spellings are tolerated), case-insensitively.
-bool isLoopbackHost(QString host)
-{
-    host = host.trimmed();
-    if (host.startsWith(QLatin1Char('['))) {
-        const int close = host.indexOf(QLatin1Char(']'));
-        if (close > 0)
-            host = host.mid(1, close - 1);
-    } else if (host.count(QLatin1Char(':')) == 1) {
-        host.truncate(host.indexOf(QLatin1Char(':')));  // a port, not part of "::1"
-    }
-    return host.compare(QLatin1String("127.0.0.1"), Qt::CaseInsensitive) == 0 || host.compare(QLatin1String("::1"), Qt::CaseInsensitive) == 0 ||
-           host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0;
-}
-
-// The external server's context window: it publishes the size of every model
-// in /v1/models. The app needs it to keep a request inside the window
-// (ADR 193): without it the thinking budget cannot yield before the answer,
-// and a request that does not fit is aborted by the server.
-std::optional<QHash<QString, int>> externalContextSizes(const QString &baseUrl, const QString &apiKey)
-{
-    if (baseUrl.isEmpty())
-        return std::nullopt;
-    QString root = baseUrl;
-    while (root.endsWith('/'))
-        root.chop(1);
-    HttpClient::Options options;
-    options.timeoutMs = kExternalContextTimeoutMs;
-    if (!apiKey.isEmpty())
-        options.authorization = "Bearer " + apiKey.toUtf8();
-    const HttpClient::Response response = HttpClient::get(QUrl(root + QStringLiteral("/v1/models")), options, 5, /*allowInsecure=*/true);
-    if (!response.error.isEmpty() || response.status != 200)
-        return std::nullopt;
-    const QJsonDocument doc = QJsonDocument::fromJson(response.body);
-    if (!doc.isObject())
-        return std::nullopt;
-    const QJsonArray models = doc.object().value(QStringLiteral("data")).toArray();
-    QHash<QString, int> sizes;
-    for (const QJsonValue &value : models) {
-        const QJsonObject object = value.toObject();
-        const int size = object.value(QStringLiteral("max_model_len")).toInt();
-        if (size > 0)
-            sizes.insert(object.value(QStringLiteral("id")).toString(), size);
-    }
-    return sizes;
-}
-
-// What the worker reads for an external task: the key from the secret
-// provider and the server's context windows for its models.
-struct ExternalRoleSecrets {
-    QString apiKey;
-    QHash<QString, int> contextSizes;  // model → window; empty when it was not fetched
-    bool contextSizesFetched = false;
-    // Why there was no key, when there was none. A store that refused — the
-    // item belongs to another build of the app — is not the same as a store
-    // that has no key at all, and the user has to be told which one it is.
-    QString keyError;
-    SecretStatus keyStatus = SecretStatus::Ok;
-};
-
-bool isSecretBlocked(SecretStatus status)
-{
-    return status == SecretStatus::Refused || status == SecretStatus::Unavailable || status == SecretStatus::Failed;
-}
 }  // namespace
 
 RuntimeController::RuntimeController(RuntimeSettings &settings, LaunchProfileStore &launchProfiles, const TaskRegistry &tasks, const KnownModels &models, InstalledState *state, QObject *parent)
-    : QObject(parent), m_settings(settings), m_launchProfiles(launchProfiles), m_tasks(tasks), m_models(models), m_installedState(state), m_lastRuntimeRootDir(settings.runtimeRootDir()),
-      m_lastRuntimeModelsDir(settings.runtimeModelsDir()), m_resolveRole(tasks.defaultTask()), m_startedRole(tasks.defaultTask())
+    : QObject(parent), m_settings(settings), m_launchProfiles(launchProfiles), m_tasks(tasks), m_models(models), m_installedState(state), m_externalResolver(settings, this),
+      m_lastRuntimeRootDir(settings.runtimeRootDir()), m_lastRuntimeModelsDir(settings.runtimeModelsDir()), m_resolveRole(tasks.defaultTask()), m_startedRole(tasks.defaultTask())
 {
     recomputeConfigValid();
     recomputeLaunchConfigDirty();
@@ -140,7 +71,7 @@ RuntimeController::RuntimeController(RuntimeSettings &settings, LaunchProfileSto
 
 void RuntimeController::setSecretProvider(const SecretProvider &provider)
 {
-    m_secretProvider = provider;
+    m_externalResolver.setSecretProvider(provider);
     invalidateResolvedCache();
 }
 
@@ -319,9 +250,8 @@ void RuntimeController::recomputeLaunchConfigDirty()
 
 void RuntimeController::invalidateResolvedCache()
 {
-    ++m_cacheEpoch;
     m_resolvedCache.clear();
-    m_externalContextSizes.clear();
+    m_externalResolver.invalidateCache();
 }
 
 ConnectionMode RuntimeController::modeFromSettings(const RuntimeSettings &settings)
@@ -511,80 +441,6 @@ void RuntimeController::recomputeTaskModels()
     emit taskModelsChanged();
 }
 
-ResolvedConnection RuntimeController::resolveExternal(const QString &task) const
-{
-    ResolvedConnection conn;
-    conn.baseUrl = m_settings.baseUrlForTask(task);
-    conn.modelId = m_settings.modelNameForTask(task);
-    conn.connectionTimeoutMs = m_settings.connectionTimeoutMs();
-    conn.responseTimeoutMs = m_settings.responseTimeoutMs();
-    return conn;
-}
-
-void RuntimeController::resolveExternalReady(QObject *context, const QString &task, const std::function<void(const ResolvedConnection &)> &onResolved)
-{
-    const auto cached = m_resolvedCache.constFind(task);
-    if (cached != m_resolvedCache.constEnd()) {
-        onResolved(cached.value());
-        return;
-    }
-
-    // The key lives in the OS secret store, and reading it can block: a
-    // locked keychain asks the user. The read happens in a worker, the
-    // answer comes back to the GUI thread.
-    ResolvedConnection conn = resolveExternal(task);
-    const SecretProvider provider = m_secretProvider;
-    const bool sizesKnown = m_externalContextSizes.contains(conn.baseUrl);
-    const QHash<QString, int> knownSizes = m_externalContextSizes.value(conn.baseUrl);
-    const quint64 cacheEpoch = m_cacheEpoch;
-    QPointer<RuntimeController> self(this);
-    QPointer<QObject> guard(context);
-
-    auto *watcher = new QFutureWatcher<ExternalRoleSecrets>();
-    connect(watcher, &QFutureWatcher<ExternalRoleSecrets>::finished, watcher, [self, watcher, conn, onResolved, task, guard, context, cacheEpoch]() mutable {
-        watcher->deleteLater();
-        if (self.isNull())
-            return;
-        const ExternalRoleSecrets secrets = watcher->result();
-        conn.apiKey = secrets.apiKey;
-        conn.contextSize = secrets.contextSizes.value(conn.modelId, 0);
-        if (conn.apiKey.isEmpty() && isSecretBlocked(secrets.keyStatus)) {
-            // The key is in the store, and the store would not give it. The
-            // request would go out without it and the server would answer
-            // "API key required" — so the reason is named here instead.
-            conn.error = tr("The API key is in the system secret store, but the store did not give it: %1").arg(secrets.keyError);
-            conn.failure = RuntimeError::RequestRejected;
-        } else if (cacheEpoch == self->m_cacheEpoch && secrets.contextSizesFetched) {
-            self->m_externalContextSizes.insert(conn.baseUrl, secrets.contextSizes);
-        }
-        if (conn.error.isEmpty() && cacheEpoch == self->m_cacheEpoch)
-            self->m_resolvedCache.insert(task, conn);
-        if (context && guard.isNull())
-            return;  // the caller is gone
-        onResolved(conn);
-    });
-    watcher->setFuture(QtConcurrent::run([provider, task, conn, sizesKnown, knownSizes]() {
-        ExternalRoleSecrets secrets;
-        if (provider) {
-            const SecretValue secret = provider(SecretKind::EndpointKey, task);
-            secrets.apiKey = secret.value;
-            secrets.keyError = secret.error;
-            secrets.keyStatus = secret.status;
-        }
-        const bool keyBlocked = secrets.apiKey.isEmpty() && isSecretBlocked(secrets.keyStatus);
-        // The window of every model comes with one request per server: the
-        // tasks usually share the server, and the list is the same for all.
-        if (sizesKnown || keyBlocked) {
-            secrets.contextSizes = knownSizes;
-            secrets.contextSizesFetched = sizesKnown;
-        } else if (const auto fetched = externalContextSizes(conn.baseUrl, secrets.apiKey)) {
-            secrets.contextSizes = *fetched;
-            secrets.contextSizesFetched = true;
-        }
-        return secrets;
-    }));
-}
-
 void RuntimeController::ensureConnectionReady(const std::function<void(const ResolvedConnection &)> &onResolved)
 {
     ensureConnectionReady(nullptr, m_tasks.defaultTask(), onResolved);
@@ -613,7 +469,7 @@ void RuntimeController::ensureConnectionReady(QObject *context, const QString &t
     }
 
     if (modeForRole(resolvedTask) == ConnectionMode::External) {
-        resolveExternalReady(context, resolvedTask, onResolved);
+        m_externalResolver.resolveReady(context, resolvedTask, onResolved);
         return;
     }
 
@@ -903,59 +759,14 @@ void RuntimeController::onModelsReply(QNetworkReply *reply, quint64 generation)
 
 QString RuntimeController::describeServerFailure() const
 {
-    QString msg = m_server ? translateServerLine(m_server->lastError()) : QString();
-    const QString tail = m_server ? m_server->ringBuffer(20).join(QStringLiteral("\n")) : QString();
-    if (!tail.isEmpty()) {
-        if (msg.isEmpty())
-            msg = tr("Server failed");
-        msg += QStringLiteral("\n\n") + tail;
-    }
-    return msg;
+    return ServerDiagnostics::describeServerFailure(m_server);
 }
 
 RuntimeError RuntimeController::serverFailureKind() const
 {
     if (!m_server)
         return RuntimeError::ServerStartFailed;
-    return classifyServerLine(m_server->lastError());
-}
-
-RuntimeError RuntimeController::classifyServerLine(const QString &line)
-{
-    if (line.contains(QStringLiteral("address already in use")) || line.contains(QStringLiteral("failed to bind")) || line.contains(QStringLiteral("cannot bind")))
-        return RuntimeError::PortBusy;
-    if (line.contains(QStringLiteral("cudaMalloc failed")) || line.contains(QStringLiteral("buffer_type_alloc_buffer")))
-        return RuntimeError::NotEnoughMemory;
-    if (line.contains(QStringLiteral("cudart64")) || line.contains(QStringLiteral("libvulkan.so.1")))
-        return RuntimeError::BackendUnavailable;
-    if (line.contains(QStringLiteral("failed to load model")) || line.contains(QStringLiteral("no such file")))
-        return RuntimeError::ModelMissing;
-    if (line.contains(QStringLiteral("unknown model architecture")))
-        return RuntimeError::ModelRejected;
-    return RuntimeError::ServerStartFailed;
-}
-
-QString RuntimeController::translateServerLine(const QString &line)
-{
-    if (line.isEmpty())
-        return QString();
-    if (line.contains(QStringLiteral("address already in use")) || line.contains(QStringLiteral("failed to bind")) || line.contains(QStringLiteral("cannot bind")))
-        return tr("Port is busy. Change the port or enable auto-pick");
-    if (line.contains(QStringLiteral("unknown argument")) || line.contains(QStringLiteral("invalid argument")))
-        return tr("The server rejected an argument that is not supported by your build");
-    if (line.contains(QStringLiteral("failed to load model")) || line.contains(QStringLiteral("no such file")))
-        return tr("Model file not found. Re-check the model path in Settings");
-    if (line.contains(QStringLiteral("cudaMalloc failed")) || line.contains(QStringLiteral("buffer_type_alloc_buffer")))
-        return tr("Not enough VRAM. Lower --n-gpu-layers or --ctx-size");
-    if (line.contains(QStringLiteral("cudart64")))
-        return tr("CUDA runtime not installed. Install the CUDA archive or pick CPU/Vulkan");
-    if (line.contains(QStringLiteral("libvulkan.so.1")))
-        return tr("Vulkan is unavailable; pick a different backend");
-    if (line.contains(QStringLiteral("unknown model architecture")))
-        return tr("This GGUF format is not supported by your llama.cpp build");
-    if (line.contains(QStringLiteral("did not answer /health")))
-        return tr("Server did not respond in time; see the log below");
-    return line;
+    return ServerDiagnostics::classifyServerError(m_server->lastError());
 }
 
 QString RuntimeController::startServer()
@@ -989,7 +800,7 @@ QString RuntimeController::startServer(const QString &task)
         return refuse(tr("Server is already running"), RuntimeError::ServerStartFailed);
 
     const QString launchHost = m_settings.launchHost();
-    if (!isLoopbackHost(launchHost) && !m_settings.allowNonLoopback())
+    if (!ServerDiagnostics::isLoopbackHost(launchHost) && !m_settings.allowNonLoopback())
         return refuse(tr("Host %1 is not allowed: the server is available only locally. "
                          "To allow a non-loopback host, enable the allowNonLoopback setting")
                           .arg(launchHost),
@@ -1170,15 +981,12 @@ QString RuntimeController::launchCommandPreview()
 
 QVariantMap RuntimeController::estimateModelMemory(const QString &modelPath, const QString &role)
 {
-    QVariantMap out;
     const QString resolved = m_tasks.canonical(role);
     const QString task = role.isEmpty() ? m_tasks.defaultTask() : (resolved.isEmpty() ? role : resolved);
     const QString modelId = m_settings.modelIdForTask(task);
     const LaunchProfile launch = m_launchProfiles.activeProfile(modelId, task);
     const QString mmprojPath = m_settings.projectorPathForTask(task).trimmed();
 
-    // A model of the catalog carries the numbers measured against llama.cpp
-    // (ADR 191); anything else is read from its own header.
     const ModelDescriptor *descriptor = m_models.find(modelId);
     ModelMemoryShape shape;
     bool valid = false;
@@ -1194,53 +1002,8 @@ QVariantMap RuntimeController::estimateModelMemory(const QString &modelPath, con
 
     const int visionTokens = descriptor ? m_models.visionTokensFor(*descriptor, task) : 0;
     const ModelMemoryBudget budget = budgetFromLaunch(launch, visionTokens);
-    const ModelMemoryEstimate e = estimateMemory(shape, budget);
-
-    out.insert(QStringLiteral("modelBytes"), e.modelBytes);
-    out.insert(QStringLiteral("mmprojBytes"), e.mmprojBytes);
-    out.insert(QStringLiteral("draftBytes"), e.draftBytes);
-    out.insert(QStringLiteral("draftContextBytes"), e.draftContextBytes);
-    out.insert(QStringLiteral("kvCacheBytes"), e.kvCacheBytes);
-    out.insert(QStringLiteral("computeBufferBytes"), e.computeBufferBytes);
-    out.insert(QStringLiteral("visionBufferBytes"), e.visionBufferBytes);
-    out.insert(QStringLiteral("overheadBytes"), e.overheadBytes);
-    out.insert(QStringLiteral("totalBytes"), e.totalBytes);
-    out.insert(QStringLiteral("requiredVramBytes"), e.requiredVramBytes);
-    out.insert(QStringLiteral("systemRamBytes"), e.systemRamBytes);
-    out.insert(QStringLiteral("valid"), valid);
-    out.insert(QStringLiteral("error"), error);
-    out.insert(QStringLiteral("nLayer"), e.nLayer);
-    out.insert(QStringLiteral("nKvLayer"), e.nKvLayer);
-    out.insert(QStringLiteral("nKvHead"), e.nKvHead);
-    out.insert(QStringLiteral("headDim"), e.headDim);
-    out.insert(QStringLiteral("overBudget"), valid && e.systemRamBytes > 0 && e.requiredVramBytes > static_cast<qint64>(e.systemRamBytes * kMemoryBudgetFactor));
-
-    const HardwareReport hardware = HardwareInfo::detect();
-    out.insert(QStringLiteral("vramBytes"), hardware.primaryGpuMemoryBytes());
-    out.insert(QStringLiteral("vramBudgetBytes"), hardware.memoryBudgetBytes());
-    out.insert(QStringLiteral("overVramBudget"), valid && hardware.primaryGpuMemoryBytes() > 0 && e.requiredVramBytes > hardware.primaryGpuMemoryBytes());
-    out.insert(QStringLiteral("totalLabel"), formatBytes(e.totalBytes));
-    out.insert(QStringLiteral("requiredLabel"), formatBytes(e.requiredVramBytes));
-    out.insert(QStringLiteral("draftLabel"), formatBytes(e.draftBytes + e.draftContextBytes));
-    out.insert(QStringLiteral("modelLabel"), formatBytes(e.modelBytes));
-    out.insert(QStringLiteral("mmprojLabel"), formatBytes(e.mmprojBytes));
-    out.insert(QStringLiteral("kvLabel"), formatBytes(e.kvCacheBytes));
-    out.insert(QStringLiteral("computeLabel"), formatBytes(e.computeBufferBytes));
-    out.insert(QStringLiteral("visionLabel"), formatBytes(e.visionBufferBytes));
-    out.insert(QStringLiteral("overheadLabel"), formatBytes(e.overheadBytes));
-    out.insert(QStringLiteral("vramLabel"), formatBytes(hardware.primaryGpuMemoryBytes()));
-
     const bool cpuOffload = descriptor && descriptor->memory.valid && descriptor->memory.cpuOffload;
-    out.insert(QStringLiteral("cpuOffload"), cpuOffload);
-    const qint64 vramBudget = hardware.primaryGpuMemoryBytes() > 0 ? hardware.memoryBudgetBytes() : 0;
-    const MemorySplit s = splitForVramBudget(e, vramBudget);
-    out.insert(QStringLiteral("splitInVramLabel"), cpuOffload ? (s.weightsInVramBytes > 0 ? formatBytes(s.weightsInVramBytes) : QStringLiteral("0 B")) : QString());
-    out.insert(QStringLiteral("splitInRamLabel"), cpuOffload ? formatBytes(s.weightsInRamBytes) : QString());
-    out.insert(QStringLiteral("vramFloorLabel"), cpuOffload ? formatBytes(e.vramFloorBytes) : QString());
-    out.insert(QStringLiteral("requiredRamLabel"), cpuOffload ? formatBytes(ramFloorLabelBytes(e.requiredRamBytes)) : QString());
-    out.insert(QStringLiteral("ramLabel"), formatBytes(e.systemRamBytes));
-    out.insert(QStringLiteral("overRamBudget"), cpuOffload && valid && e.systemRamBytes > 0 && e.requiredRamBytes > e.systemRamBytes);
-    return out;
+    return buildMemoryEstimateReport(shape, budget, valid, error, cpuOffload, kMemoryBudgetFactor);
 }
 
 void RuntimeController::cancelPendingStart()
