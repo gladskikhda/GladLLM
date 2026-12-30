@@ -1,7 +1,4 @@
 #include <QDateTime>
-#ifdef GLADLLM_HAVE_GUI
-#include <QDesktopServices>
-#endif
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -12,6 +9,7 @@
 #include <functional>
 
 #include "gladllm/HardwareInfo.h"
+#include "gladllm/HostInfo.h"
 #include "gladllm/InstalledFilesModel.h"
 #include "gladllm/InstalledReconcile.h"
 #include "gladllm/LaunchProfileStore.h"
@@ -550,12 +548,8 @@ QString ModelInstaller::openModelFolder(int index)
         return tr("Model folder not found");
     if (!QDir(dir).exists())
         return tr("Model folder not found: %1").arg(dir);
-#ifdef GLADLLM_HAVE_GUI
-    QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+    gladllm::openUrl(QUrl::fromLocalFile(dir));
     return QString();
-#else
-    return tr("Unable to open %1").arg(dir);
-#endif
 }
 
 void ModelInstaller::installPrepared()

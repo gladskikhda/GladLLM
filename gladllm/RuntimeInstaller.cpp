@@ -2,9 +2,6 @@
 
 #include <algorithm>
 #include <QDate>
-#ifdef GLADLLM_HAVE_GUI
-#include <QDesktopServices>
-#endif
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -466,9 +463,7 @@ void RuntimeInstaller::openReleasePage()
         return;
     const QString tag = m_releases.at(qBound(0, m_selectedRelease, m_releases.size() - 1)).tagName;
     const QUrl url(QStringLiteral("https://github.com/ggml-org/llama.cpp/releases/tag/%1").arg(tag));
-#ifdef GLADLLM_HAVE_GUI
-    QDesktopServices::openUrl(url);
-#endif
+    gladllm::openUrl(url);
 }
 
 void RuntimeInstaller::startDownloadAndInstall()
@@ -768,13 +763,9 @@ QString RuntimeInstaller::openBuildFolder(int index)
     if (b.serverPath.isEmpty())
         return tr("The build directory contains no llama-server binary");
     const QString dir = QFileInfo(b.serverPath).absolutePath();
-#ifdef GLADLLM_HAVE_GUI
-    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(dir)))
+    if (!gladllm::openUrl(QUrl::fromLocalFile(dir)))
         return tr("Unable to open %1").arg(dir);
     return QString();
-#else
-    return tr("Unable to open %1").arg(dir);
-#endif
 }
 
 QString RuntimeInstaller::activateBuild(int index)

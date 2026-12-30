@@ -14,11 +14,13 @@ private slots:
     {
         gladllm::setApplicationName(QString());
         gladllm::setManagedAlias(QString());
+        gladllm::setUrlOpener({});
     }
 
     void defaultsAreEmptyAndLocal();
     void managedAliasRoundTripsAndFallsBack();
     void applicationNameReachesTheLockMessage();
+    void urlOpenerHookInterceptsAndResets();
 };
 
 void TestHostInfo::defaultsAreEmptyAndLocal()
@@ -52,6 +54,27 @@ void TestHostInfo::applicationNameReachesTheLockMessage()
     gladllm::setApplicationName(QStringLiteral("OtherHost"));
     QVERIFY(!second.tryAcquire(error));
     QVERIFY2(error.contains(QStringLiteral("OtherHost")), qPrintable(error));
+}
+
+void TestHostInfo::urlOpenerHookInterceptsAndResets()
+{
+    QUrl seen;
+    bool result = true;
+    gladllm::setUrlOpener([&seen, &result](const QUrl &url) {
+        seen = url;
+        return result;
+    });
+
+    const QUrl target(QStringLiteral("https://example.test/releases"));
+    QVERIFY(gladllm::openUrl(target));
+    QCOMPARE(seen, target);
+
+    result = false;
+    QVERIFY(!gladllm::openUrl(target));
+
+    gladllm::setUrlOpener({});
+    seen.clear();
+    QVERIFY(seen.isEmpty());
 }
 
 QTEST_MAIN(TestHostInfo)

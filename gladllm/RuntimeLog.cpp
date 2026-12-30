@@ -1,12 +1,12 @@
 #include "gladllm/RuntimeLog.h"
 
 #include <QClipboard>
-#include <QDesktopServices>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QTextDocument>
 #include <QUrl>
 
+#include "gladllm/HostInfo.h"
 #include "gladllm/LlamaServerProcess.h"
 #include "gladllm/RequestJournal.h"
 #include "gladllm/RuntimePaths.h"
@@ -132,7 +132,7 @@ void RuntimeLog::openServerLogFolder()
 {
     const QString dir = serverLogDir();
     if (!dir.isEmpty())
-        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+        gladllm::openUrl(QUrl::fromLocalFile(dir));
 }
 
 void RuntimeLog::attachLogView(QTextDocument *doc)

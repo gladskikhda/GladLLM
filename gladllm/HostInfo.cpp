@@ -1,5 +1,8 @@
 #include "gladllm/HostInfo.h"
 
+#ifdef GLADLLM_HAVE_GUI
+#include <QDesktopServices>
+#endif
 #include <QMutex>
 #include <QMutexLocker>
 
@@ -11,6 +14,7 @@ struct HostState {
     QMutex mutex;
     QString applicationName;
     QString managedAlias;
+    UrlOpener urlOpener;
 };
 
 HostState &hostState()
@@ -47,6 +51,31 @@ QString managedAlias()
     HostState &state = hostState();
     const QMutexLocker locker(&state.mutex);
     return state.managedAlias.isEmpty() ? QStringLiteral("local") : state.managedAlias;
+}
+
+void setUrlOpener(UrlOpener opener)
+{
+    HostState &state = hostState();
+    const QMutexLocker locker(&state.mutex);
+    state.urlOpener = std::move(opener);
+}
+
+bool openUrl(const QUrl &url)
+{
+    UrlOpener opener;
+    {
+        HostState &state = hostState();
+        const QMutexLocker locker(&state.mutex);
+        opener = state.urlOpener;
+    }
+    if (opener)
+        return opener(url);
+#ifdef GLADLLM_HAVE_GUI
+    return QDesktopServices::openUrl(url);
+#else
+    Q_UNUSED(url);
+    return false;
+#endif
 }
 
 }  // namespace gladllm
