@@ -118,6 +118,8 @@ private slots:
     void persistsExplicitDefaultCtxSize();
     void recoversFromTruncatedIndex();
     void assertsRegistryLock();
+    void loadRefusesWhenRegistryLocked();
+    void refusesDeleteWhenMissingEntryDirEscapesModelsDir();
     void refusesExternalDelete();
     void refusesActiveDeleteWhileReady();
     void allowsManagedDeleteWhenNotActive();
@@ -549,6 +551,38 @@ void TestModelRegistry::assertsRegistryLock()
     QString err;
     QVERIFY(!ModelRegistry::save(makeTasks(), dir.path(), {e}, err));
     QVERIFY(!err.isEmpty());
+}
+
+void TestModelRegistry::loadRefusesWhenRegistryLocked()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    makeRepoDir(dir.path(), QStringLiteral("org__repo"));
+    QLockFile holder(ModelRegistry::lockPathFor(dir.path()));
+    QVERIFY(holder.lock());
+
+    bool rebuilt = false;
+    QString err;
+    const QList<ModelEntry> entries = ModelRegistry::load(makeTasks(), dir.path(), rebuilt, err);
+    QVERIFY(entries.isEmpty());
+    QVERIFY(err.contains(QStringLiteral("locked")));
+}
+
+void TestModelRegistry::refusesDeleteWhenMissingEntryDirEscapesModelsDir()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString modelsDir = QDir(dir.path()).filePath(QStringLiteral("models"));
+    QVERIFY(QDir().mkpath(modelsDir));
+    QVERIFY(!writeFile(modelsDir, QStringLiteral("dummy-Q4_K_M.gguf")).isEmpty());
+
+    ModelEntry e;
+    e.origin = ModelOrigin::Managed;
+    e.modelPath = QDir(modelsDir).filePath(QStringLiteral("dummy-Q4_K_M.gguf"));
+    e.dir = QDir(dir.path()).filePath(QStringLiteral("does-not-exist-outside"));
+    const QString reason = ModelRegistry::removalError(e, modelsDir, false, false);
+    QVERIFY(!reason.isEmpty());
+    QVERIFY(reason.contains(QStringLiteral("outside")));
 }
 
 void TestModelRegistry::refusesExternalDelete()

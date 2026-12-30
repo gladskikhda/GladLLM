@@ -67,7 +67,16 @@ bool isSubpathOf(const QString &path, const QString &dir)
     const QString d = QDir::cleanPath(QDir::fromNativeSeparators(dir));
     if (d.isEmpty())
         return false;
-    return p == d || p.startsWith(d + QLatin1Char('/'));
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    constexpr Qt::CaseSensitivity cs = Qt::CaseInsensitive;
+#else
+    constexpr Qt::CaseSensitivity cs = Qt::CaseSensitive;
+#endif
+    if (p.compare(d, cs) == 0)
+        return true;
+    if (d.endsWith(QLatin1Char('/')))
+        return p.startsWith(d, cs);
+    return p.startsWith(d + QLatin1Char('/'), cs);
 }
 
 // Canonical when the file system can resolve it (symlink escape), absolute
@@ -227,6 +236,17 @@ QList<ModelEntry>
 ModelRegistry::load(const TaskRegistry &tasks, const QString &modelsDir, bool &rebuilt, QString &error, ReconcileResult *report, const ReconcileSelections &selections, const KnownModels &models)
 {
     rebuilt = false;
+    // A models directory that is not there is *unknown*, not empty: a removable
+    // drive that is not mounted must not be reported as "every model deleted".
+    const bool diskAvailable = QFileInfo(modelsDir).isDir();
+
+    QLockFile lock(lockPathFor(modelsDir));
+    lock.setStaleLockTime(30 * 1000);
+    if (diskAvailable && !lock.tryLock(5000)) {
+        error = QObject::tr("Model registry is locked by another %1 instance").arg(applicationName());
+        return {};
+    }
+
     // One path for every way the index can be unusable: a missing, unreadable,
     // corrupt or version-mismatched file is simply an empty index, and the
     // reconciliation fills it from the scan. The four near-identical rescan
@@ -259,9 +279,7 @@ ModelRegistry::load(const TaskRegistry &tasks, const QString &modelsDir, bool &r
 
     ReconcileInput input;
     input.index = index;
-    // A models directory that is not there is *unknown*, not empty: a removable
-    // drive that is not mounted must not be reported as "every model deleted".
-    input.diskAvailable = QFileInfo(modelsDir).isDir();
+    input.diskAvailable = diskAvailable;
     input.disk = input.diskAvailable ? scanModelsDir(modelsDir, models) : QList<ModelEntry>();
     input.selectedModelPaths = selections.modelPaths;
     input.selectedServerPath = selections.serverPath;
@@ -272,7 +290,7 @@ ModelRegistry::load(const TaskRegistry &tasks, const QString &modelsDir, bool &r
         *report = result;
     if (result.indexChanged && input.diskAvailable) {
         QString saveErr;
-        if (!save(tasks, modelsDir, result.models, saveErr) && error.isEmpty())
+        if (!writeIndex(tasks, modelsDir, result.models, saveErr) && error.isEmpty())
             error = saveErr;
     }
     return result.models;
@@ -456,7 +474,7 @@ QString ModelRegistry::removalError(const ModelEntry &e, const QString &modelsDi
     // entryFromJson derives an empty dir from the model file's directory; an
     // explicitly recorded one must obey the same boundary.
     QString entryDir = e.dir;
-    if (canonicalPath(entryDir).isEmpty())
+    if (entryDir.isEmpty())
         entryDir = QFileInfo(e.modelPath).absolutePath();
     // The scan records subdirectories only, so an entry claiming the models
     // root itself is planted and removing it would take index.json down.

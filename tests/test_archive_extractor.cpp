@@ -161,9 +161,12 @@ ESpec makeEntry(const QString &name, const QByteArray &payload, bool deflate = f
 
 struct TEntry {
     QString name;
+    QString prefix;
     QByteArray content;   // payload for regular files, link target for symlinks
     QString linkTarget;   // non-empty => symlink (typeflag '2')
+    QString paxPath;      // non-empty => a PAX 'x' record precedes the entry and sets path
     QString paxLinkpath;  // non-empty => a PAX 'x' record precedes the entry and names the link target
+    QString gnuLongName;  // non-empty => a GNU 'L' header precedes the entry
     bool isDir = false;
     quint32 mode = 0644;
 };
@@ -171,19 +174,35 @@ struct TEntry {
 // One PAX record: "<len> key=value\n" where <len> counts the whole record.
 QByteArray paxRecord(const char *key, const QString &value)
 {
-    const QString body = QStringLiteral(" %1=%2\n").arg(QString::fromLatin1(key), value);
+    const QByteArray body = QByteArray(" ") + key + "=" + value.toUtf8() + "\n";
     int len = body.size() + 1;
-    while (QString::number(len).size() + body.size() != len)
+    while (QByteArray::number(len).size() + body.size() != len)
         ++len;
-    return (QString::number(len) + body).toUtf8();
+    return QByteArray::number(len) + body;
 }
 
 QByteArray buildTar(const QList<TEntry> &entries)
 {
     QByteArray out;
     for (const TEntry &e : entries) {
-        if (!e.paxLinkpath.isEmpty()) {
-            const QByteArray records = paxRecord("linkpath", e.paxLinkpath);
+        if (!e.gnuLongName.isEmpty()) {
+            const QByteArray payload = e.gnuLongName.toUtf8() + '\0';
+            QByteArray lh(512, char(0));
+            lh[156] = char('L');
+            const QString size = QStringLiteral("%1").arg(qint64(payload.size()), 11, 8, QLatin1Char('0'));
+            ::memcpy(lh.data() + 124, size.toLatin1().constData(), 11);
+            ::memcpy(lh.data() + 257, "ustar\0", 6);
+            out += lh;
+            out += payload;
+            const qint64 pad = (512 - (payload.size() % 512)) % 512;
+            out += QByteArray(int(pad), char(0));
+        }
+        if (!e.paxPath.isEmpty() || !e.paxLinkpath.isEmpty()) {
+            QByteArray records;
+            if (!e.paxPath.isEmpty())
+                records += paxRecord("path", e.paxPath);
+            if (!e.paxLinkpath.isEmpty())
+                records += paxRecord("linkpath", e.paxLinkpath);
             QByteArray px(512, char(0));
             px[156] = char('x');
             const QString size = QStringLiteral("%1").arg(qint64(records.size()), 11, 8, QLatin1Char('0'));
@@ -198,6 +217,10 @@ QByteArray buildTar(const QList<TEntry> &entries)
         char *raw = h.data();
         const QByteArray name = e.name.toUtf8();
         ::memcpy(raw, name.constData(), ::size_t(name.size() < 100 ? name.size() : 100));
+        if (!e.prefix.isEmpty()) {
+            const QByteArray pfx = e.prefix.toUtf8();
+            ::memcpy(raw + 345, pfx.constData(), ::size_t(pfx.size() < 155 ? pfx.size() : 155));
+        }
         const QString mode = QStringLiteral("%1").arg(e.mode, 7, 8, QLatin1Char('0'));
         ::memcpy(raw + 100, mode.toLatin1().constData(), 7);
         const QByteArray spaces(6, ' ');  // checksum placeholder
@@ -563,6 +586,51 @@ private slots:
         QVERIFY(r.ok);
         QVERIFY2(r.warning.contains(QStringLiteral("unsafe")), qPrintable(r.warning));
         QVERIFY(!QFile::exists(QDir(dest).filePath(QStringLiteral("a/b"))));
+    }
+
+    void tarPaxPathAndGnuLongNameIgnoreUstarPrefix()
+    {
+        QTemporaryDir dir;
+        QList<TEntry> entries;
+        TEntry pax;
+        pax.name = QStringLiteral("truncated.txt");
+        pax.prefix = QStringLiteral("stale/prefix");
+        pax.paxPath = QStringLiteral("real/файл.txt");
+        pax.content = QByteArrayLiteral("pax");
+        entries << pax;
+
+        TEntry gnu;
+        gnu.name = QStringLiteral("short.txt");
+        gnu.prefix = QStringLiteral("stale/prefix");
+        gnu.gnuLongName = QStringLiteral("gnu/long-name.txt");
+        gnu.content = QByteArrayLiteral("gnu");
+        entries << gnu;
+
+        const QString archive = writeZip(dir, QStringLiteral("pfx.tar.gz"), gzipBytes(buildTar(entries)));
+        const QString dest = QDir(dir.path()).filePath(QStringLiteral("out"));
+        const ExtractResult r = ArchiveExtractor::extractTarGz(archive, dest);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY(QFile::exists(QDir(dest).filePath(QStringLiteral("real/файл.txt"))));
+        QVERIFY(!QFile::exists(QDir(dest).filePath(QStringLiteral("stale/prefix/real/файл.txt"))));
+        QVERIFY(QFile::exists(QDir(dest).filePath(QStringLiteral("gnu/long-name.txt"))));
+        QVERIFY(!QFile::exists(QDir(dest).filePath(QStringLiteral("stale/prefix/gnu/long-name.txt"))));
+    }
+
+    void tarPaxLinkpathOverridesSafeUstarLinkName()
+    {
+        QTemporaryDir dir;
+        QList<TEntry> entries;
+        TEntry link;
+        link.name = QStringLiteral("a/escape");
+        link.linkTarget = QStringLiteral("safe.dylib");
+        link.paxLinkpath = QStringLiteral("../escape");
+        entries << link;
+        const QString archive = writeZip(dir, QStringLiteral("plx.tar.gz"), gzipBytes(buildTar(entries)));
+        const QString dest = QDir(dir.path()).filePath(QStringLiteral("out"));
+        const ExtractResult r = ArchiveExtractor::extractTarGz(archive, dest);
+        QVERIFY(r.ok);
+        QVERIFY2(r.warning.contains(QStringLiteral("unsafe")), qPrintable(r.warning));
+        QVERIFY(!QFile::exists(QDir(dest).filePath(QStringLiteral("a/escape"))));
     }
 
     void rejectsOversizedCompressedTarGz()

@@ -405,7 +405,7 @@ PaxValues parsePaxRecords(const QByteArray &data)
         const int nl = data.indexOf('\n', pos);
         if (nl < 0)
             break;
-        const QString line = QString::fromLatin1(data.constData() + pos, nl - pos);
+        const QString line = QString::fromUtf8(data.constData() + pos, nl - pos);
         pos = nl + 1;
         const int sp = line.indexOf(QLatin1Char(' '));
         if (sp <= 0)
@@ -559,14 +559,15 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
             continue;
         }
 
+        QString fullName;
         if (!pendingPax.path.isEmpty())
-            name = pendingPax.path;
+            fullName = pendingPax.path;
         else if (!pendingLongName.isEmpty())
-            name = pendingLongName;
-
-        QString fullName = name;
-        if (!prefix.isEmpty())
+            fullName = pendingLongName;
+        else if (!prefix.isEmpty())
             fullName = prefix + QLatin1Char('/') + name;
+        else
+            fullName = name;
         if (fullName.startsWith(QLatin1String("./")))
             fullName = fullName.mid(2);
 
@@ -593,9 +594,7 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
             continue;
         }
         if (typeflag == '2') {  // symbolic link
-            QString target = linkName;
-            if (target.isEmpty())
-                target = paxLinkpath;
+            const QString target = !paxLinkpath.isEmpty() ? paxLinkpath : linkName;
 
             if (target.startsWith(QLatin1Char('/')) || target.contains(QLatin1String("..")) || target.contains(QLatin1Char('\\')) || target.contains(QLatin1Char(':'))) {
                 result.warning = QObject::tr("Skipped unsafe symlink %1").arg(normalized);
