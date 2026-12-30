@@ -99,7 +99,8 @@ QString effectiveTask(const ModelDescriptor &descriptor, const QString &task)
     QStringList names = descriptor.tasks.keys();
     std::sort(names.begin(), names.end());
     for (const QString &name : std::as_const(names)) {
-        if (descriptor.tasks.value(name).wholePage)
+        const ModelTaskBinding binding = descriptor.tasks.value(name);
+        if (binding.fullVisionBudget || binding.visionTokens > 0)
             return name;
     }
     return names.isEmpty() ? task : names.first();

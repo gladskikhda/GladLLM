@@ -94,7 +94,8 @@ void TestModelDescriptorJson::parsesFullDescriptorWithAppFields()
                   {QStringLiteral("alias"), QStringLiteral("demo-local")},
                   {QStringLiteral("default"), true},
                   {QStringLiteral("defaultRank"), 2},
-                  {QStringLiteral("wholePage"), false},
+                  {QStringLiteral("fullVisionBudget"), false},
+                  {QStringLiteral("visionTokens"), 1024},
                   {QStringLiteral("wireProtocol"), QStringLiteral("chat")},
                   {QStringLiteral("launch"), QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("ctx-size")}, {QStringLiteral("value"), 8192}}}},
               }},
@@ -112,8 +113,17 @@ void TestModelDescriptorJson::parsesFullDescriptorWithAppFields()
     QVERIFY(d.memory.valid);
     QCOMPARE(d.tasks.value(QStringLiteral("translate")).alias, QStringLiteral("demo-local"));
     QCOMPARE(d.tasks.value(QStringLiteral("translate")).defaultRank, 2);
+    QCOMPARE(d.tasks.value(QStringLiteral("translate")).visionTokens, 1024);
     QCOMPARE(d.tasks.value(QStringLiteral("translate")).launch.size(), 1);
     QCOMPARE(d.tasks.value(QStringLiteral("translate")).appFields.value(QStringLiteral("wireProtocol")).toString(), QStringLiteral("chat"));
+
+    QJsonObject legacyRoot = root;
+    QJsonObject legacyRoles;
+    legacyRoles.insert(QStringLiteral("layout"), QJsonObject{{QStringLiteral("wholePage"), true}});
+    legacyRoot.insert(QStringLiteral("roles"), legacyRoles);
+    const ModelDescriptor legacy = parseModelDescriptor(legacyRoot, &err);
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+    QVERIFY(legacy.tasks.value(QStringLiteral("layout")).fullVisionBudget);
 }
 
 void TestModelDescriptorJson::rejectsInvalidFilesAndEmptyId()

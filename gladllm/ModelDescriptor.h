@@ -64,7 +64,8 @@ struct ModelTaskBinding {
     QList<LaunchParameter> launch;
     bool isDefault = false;
     int defaultRank = 0;
-    bool wholePage = false;
+    bool fullVisionBudget = false;
+    int visionTokens = 0;
     QJsonObject appFields;
 };
 

@@ -24,7 +24,7 @@ public:
     int visionTokensFor(const ModelDescriptor &model, const QString &task) const;
 
 private:
-    bool isWholePageTask(const QString &task) const;
+    bool usesFullVisionBudget(const QString &task) const;
 
     QList<ModelDescriptor> m_models;
     QHash<QString, int> m_indexById;

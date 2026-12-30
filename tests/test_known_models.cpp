@@ -37,7 +37,7 @@ void TestKnownModels::visionTokensFollowTheTaskAndTheModel()
     model.memory.visionTokens = 2000;
 
     ModelTaskBinding page;
-    page.wholePage = true;
+    page.fullVisionBudget = true;
     page.launch << parameter(QStringLiteral("image-max-tokens"), 3000);
 
     ModelTaskBinding crop;
@@ -60,6 +60,11 @@ void TestKnownModels::visionTokensFollowTheTaskAndTheModel()
     model.memory.visionTokens = 0;
     models.set({model});
     QCOMPARE(models.visionTokensFor(model, QStringLiteral("markup")), 4096);
+
+    page.visionTokens = 1536;
+    model.tasks = {{QStringLiteral("markup"), page}, {QStringLiteral("check"), crop}};
+    models.set({model});
+    QCOMPARE(models.visionTokensFor(model, QStringLiteral("markup")), 1536);
 }
 
 void TestKnownModels::defaultsAndReposAnswerWhatTheProfilesAnswer()

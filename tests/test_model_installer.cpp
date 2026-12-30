@@ -107,7 +107,7 @@ const KnownModels &testModels()
             d.memory = sampleMemoryCard();
             ModelTaskBinding layout;
             layout.isDefault = true;
-            layout.wholePage = true;
+            layout.fullVisionBudget = true;
             d.tasks.insert(QStringLiteral("layout"), layout);
             ModelTaskBinding block;
             block.isDefault = true;

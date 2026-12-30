@@ -152,6 +152,8 @@ ModelDescriptor parseModelDescriptor(const QJsonObject &root, QString *error)
         QStringLiteral("launch"),
         QStringLiteral("default"),
         QStringLiteral("defaultRank"),
+        QStringLiteral("fullVisionBudget"),
+        QStringLiteral("visionTokens"),
         QStringLiteral("wholePage"),
     };
 
@@ -162,7 +164,8 @@ ModelDescriptor parseModelDescriptor(const QJsonObject &root, QString *error)
         binding.alias = roleObj.value(QStringLiteral("alias")).toString();
         binding.isDefault = roleObj.value(QStringLiteral("default")).toBool(false) || globalDefault;
         binding.defaultRank = roleObj.value(QStringLiteral("defaultRank")).toInt(0);
-        binding.wholePage = roleObj.value(QStringLiteral("wholePage")).toBool(false);
+        binding.fullVisionBudget = roleObj.value(QStringLiteral("fullVisionBudget")).toBool(roleObj.value(QStringLiteral("wholePage")).toBool(false));
+        binding.visionTokens = roleObj.value(QStringLiteral("visionTokens")).toInt(0);
 
         if (roleObj.contains(QStringLiteral("launch"))) {
             QString launchErr;

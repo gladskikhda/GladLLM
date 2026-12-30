@@ -165,11 +165,11 @@ const ModelTaskBinding *KnownModels::binding(const QString &modelId, const QStri
     return model ? bindingFor(*model, task) : nullptr;
 }
 
-bool KnownModels::isWholePageTask(const QString &task) const
+bool KnownModels::usesFullVisionBudget(const QString &task) const
 {
     for (const ModelDescriptor &model : m_models) {
         const ModelTaskBinding *taskBinding = bindingFor(model, task);
-        if (taskBinding && taskBinding->wholePage)
+        if (taskBinding && taskBinding->fullVisionBudget)
             return true;
     }
     return false;
@@ -178,7 +178,9 @@ bool KnownModels::isWholePageTask(const QString &task) const
 int KnownModels::visionTokensFor(const ModelDescriptor &model, const QString &task) const
 {
     const ModelTaskBinding *taskBinding = bindingFor(model, task);
-    const bool page = taskBinding ? taskBinding->wholePage : isWholePageTask(task);
+    if (taskBinding && taskBinding->visionTokens > 0)
+        return taskBinding->visionTokens;
+    const bool page = taskBinding ? taskBinding->fullVisionBudget : usesFullVisionBudget(task);
     int minTokens = 0;
     int maxTokens = 0;
     if (taskBinding) {

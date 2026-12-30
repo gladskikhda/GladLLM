@@ -1,5 +1,6 @@
 #include <QCoreApplication>
 #include <QFile>
+#include <QLocale>
 #include <QTemporaryDir>
 #include <QTranslator>
 #include <QtTest>
@@ -7,6 +8,7 @@
 #include "FakeRuntimeSettings.h"
 #include "gladllm/KnownModels.h"
 #include "gladllm/LaunchProfileStore.h"
+#include "gladllm/ModuleResources.h"
 
 namespace {
 
@@ -94,6 +96,16 @@ private slots:
 
         for (const Case &c : cases)
             QCOMPARE(QCoreApplication::translate(c.context, c.source), QString::fromUtf8(c.expected));
+    }
+
+    void createTranslatorFollowsLocale()
+    {
+        QVERIFY(!gladllm::createTranslator(QLocale(QLocale::English)));
+        std::unique_ptr<QTranslator> ru = gladllm::createTranslator(QLocale(QLocale::Russian));
+        QVERIFY(ru != nullptr);
+        QVERIFY(QCoreApplication::installTranslator(ru.get()));
+        QCOMPARE(QCoreApplication::translate("gladllm::RuntimeController", "Starting server…"), QString::fromUtf8("Запуск сервера…"));
+        QCoreApplication::removeTranslator(ru.get());
     }
 };
 

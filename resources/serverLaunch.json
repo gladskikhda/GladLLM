@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "_comment": "Launch parameters in two layers. 'policy' does not depend on the model or the platform: how the server is driven — the app owns it, and the settings UI does not show it. 'profiles' is the platform layer, keyed by os+backend, and it owns what belongs to the machine — the three hardware parameters (n-gpu-layers, flash-attn, ctx-size) — and it is the only layer the settings table shows and the user edits. Everything else lives in models/<id>.json: what the weights need (spec decoding, image-*-tokens, special) the machine cannot decide, and the request profile carries max_tokens per role. A user copy of a platform profile that carries any other name is dropped at startup.",
+  "_comment": "Launch parameters in two layers. 'policy' does not depend on the model or the platform: how the server is driven — the app owns it, and the settings UI does not show it. 'profiles' is the platform layer, keyed by os+backend, and it owns what belongs to the machine — the three hardware parameters (n-gpu-layers, flash-attn, ctx-size) — and it is the only layer the settings table shows and the user edits. Everything else lives in models/<id>.json: what the weights need (spec decoding, image-*-tokens, special) the machine cannot decide, and the request profile carries max_tokens per task. A user copy of a platform profile that carries any other name is dropped at startup.",
   "policy": {
     "parameters": [
       {
@@ -29,7 +29,7 @@
         "order": 5,
         "name": "verbosity",
         "value": 3,
-        "description": "Server log level: 4 (trace) adds the memory breakdown, the GPU offload count and the buffer sizes to the log window — the lines that say where the model actually lives. 5 (debug) floods it with per-tensor lines."
+        "description": "Server log level: 3 (info, default), 4 (trace, adds memory breakdown, GPU offload count and buffer sizes), 5 (debug, per-tensor lines)."
       }
     ]
   },
@@ -56,7 +56,7 @@
           "order": 3,
           "name": "ctx-size",
           "value": 16384,
-          "description": "Model context window in tokens (prompt + image + output). The machine's memory decides this — lower it if a page comes out truncated."
+          "description": "Model context window in tokens (prompt + image + output). Increase it if long inputs or outputs are truncated; lower it to reduce memory usage."
         }
       ]
     },
@@ -82,7 +82,7 @@
           "order": 3,
           "name": "ctx-size",
           "value": 16384,
-          "description": "Model context window in tokens (prompt + image + output). The machine's memory decides this — lower it if a page comes out truncated."
+          "description": "Model context window in tokens (prompt + image + output). Increase it if long inputs or outputs are truncated; lower it to reduce memory usage."
         }
       ]
     },
@@ -108,7 +108,7 @@
           "order": 3,
           "name": "ctx-size",
           "value": 16384,
-          "description": "Model context window in tokens (prompt + image + output). The machine's memory decides this — lower it if a page comes out truncated."
+          "description": "Model context window in tokens (prompt + image + output). Increase it if long inputs or outputs are truncated; lower it to reduce memory usage."
         }
       ]
     },
@@ -134,7 +134,7 @@
           "order": 3,
           "name": "ctx-size",
           "value": 16384,
-          "description": "Model context window in tokens (prompt + image + output). The machine's memory decides this — lower it if a page comes out truncated."
+          "description": "Model context window in tokens (prompt + image + output). Increase it if long inputs or outputs are truncated; lower it to reduce memory usage."
         }
       ]
     },
@@ -160,7 +160,7 @@
           "order": 3,
           "name": "ctx-size",
           "value": 16384,
-          "description": "Model context window in tokens (prompt + image + output). The machine's memory decides this — lower it if a page comes out truncated."
+          "description": "Model context window in tokens (prompt + image + output). Increase it if long inputs or outputs are truncated; lower it to reduce memory usage."
         }
       ]
     },
