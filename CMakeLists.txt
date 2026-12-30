@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 option(GLADLLM_BUILD_TESTS "Build the unit tests of gladllm" ON)
+option(GLADLLM_WITH_SECRETS "Build OS secret store backend" ON)
 
 # Configured on its own (cmake -S extern/gladllm) the module is the project and
 # sets up Qt, zlib, the warnings and the C++ standard itself; added by a host
@@ -127,6 +128,8 @@ qt_add_library(gladllm STATIC
     gladllm/RuntimeSettings.h
     gladllm/RuntimeState.h
     gladllm/SecretProvider.h
+    gladllm/SecretStore.h
+    gladllm/SecretStore.cpp
     gladllm/ServerCapabilities.h
     gladllm/ServerCapabilities.cpp
     gladllm/ServerLaunchConfig.h
@@ -148,6 +151,12 @@ if(WIN32)
         gladllm/ProcessGuard_win.cpp
         gladllm/HardwareInfo_win.cpp
     )
+    if(GLADLLM_WITH_SECRETS)
+        target_sources(gladllm PRIVATE gladllm/SecretStore_win.cpp)
+        target_link_libraries(gladllm PRIVATE advapi32)
+    else()
+        target_sources(gladllm PRIVATE gladllm/SecretStore_stub.cpp)
+    endif()
 elseif(APPLE)
     target_sources(gladllm PRIVATE
         gladllm/ProcessGuard_mac.cpp
@@ -155,11 +164,31 @@ elseif(APPLE)
     )
     find_library(METAL_FRAMEWORK Metal REQUIRED)
     target_link_libraries(gladllm PRIVATE ${METAL_FRAMEWORK})
+    if(GLADLLM_WITH_SECRETS)
+        target_sources(gladllm PRIVATE gladllm/SecretStore_mac.cpp)
+        find_library(SECURITY_FRAMEWORK Security REQUIRED)
+        target_link_libraries(gladllm PRIVATE ${SECURITY_FRAMEWORK})
+    else()
+        target_sources(gladllm PRIVATE gladllm/SecretStore_stub.cpp)
+    endif()
 else()
     target_sources(gladllm PRIVATE
         gladllm/ProcessGuard_linux.cpp
         gladllm/HardwareInfo_linux.cpp
     )
+    if(GLADLLM_WITH_SECRETS)
+        if(NOT TARGET Qt6::DBus)
+            find_package(Qt6 6.10 QUIET COMPONENTS DBus)
+        endif()
+        if(TARGET Qt6::DBus)
+            target_sources(gladllm PRIVATE gladllm/SecretStore_linux.cpp)
+            target_link_libraries(gladllm PRIVATE Qt6::DBus)
+        else()
+            target_sources(gladllm PRIVATE gladllm/SecretStore_stub.cpp)
+        endif()
+    else()
+        target_sources(gladllm PRIVATE gladllm/SecretStore_stub.cpp)
+    endif()
 endif()
 
 target_include_directories(gladllm PUBLIC
