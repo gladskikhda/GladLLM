@@ -162,7 +162,8 @@ void LlamaServerProcess::spawn()
     }
     QUrl url;
     url.setScheme(QStringLiteral("http"));
-    url.setHost(m_opts.host);
+    const bool wildcardHost = m_opts.host == QLatin1String("0.0.0.0") || m_opts.host == QLatin1String("::");
+    url.setHost(wildcardHost ? QStringLiteral("127.0.0.1") : m_opts.host);
     url.setPort(m_port);
     m_healthUrl = url.toString();
 
@@ -196,8 +197,11 @@ void LlamaServerProcess::spawn()
         args.append(QStringLiteral("--port"));
         args.append(QString::number(m_port));
     }
-    args.append(QStringLiteral("--api-key"));
-    args.append(m_authToken);
+    QProcessEnvironment env = m_process.processEnvironment();
+    if (env.isEmpty())
+        env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("LLAMA_API_KEY"), m_authToken);
+    m_process.setProcessEnvironment(env);
     m_process.setArguments(args);
     if (!m_opts.workingDirectory.isEmpty())
         m_process.setWorkingDirectory(m_opts.workingDirectory);

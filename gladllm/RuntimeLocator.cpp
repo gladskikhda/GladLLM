@@ -10,6 +10,10 @@
 #include <QSaveFile>
 #include <QStringList>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 #include "gladllm/RuntimeLocator.h"
 #include "gladllm/ServerCapabilities.h"
 
@@ -21,6 +25,9 @@ QString RuntimeLocator::runProbe(const QString &binaryPath, QStringList args, in
     proc.setProgram(binaryPath);
     proc.setArguments(args);
     proc.setProcessChannelMode(QProcess::MergedChannels);
+#ifdef Q_OS_WIN
+    proc.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *cpArgs) { cpArgs->flags |= CREATE_NO_WINDOW; });
+#endif
     proc.start(QIODevice::ReadOnly);
 
     const int spawnBudget = (std::min)(2500, timeoutMs);
@@ -32,6 +39,10 @@ QString RuntimeLocator::runProbe(const QString &binaryPath, QStringList args, in
         proc.kill();
         proc.waitForFinished(2000);
         error = QObject::tr("Probe timed out after %1 ms").arg(timeoutMs);
+        return QString();
+    }
+    if (proc.exitStatus() != QProcess::NormalExit) {
+        error = QObject::tr("Binary crashed during probe");
         return QString();
     }
     const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
@@ -50,7 +61,8 @@ ProbeResult RuntimeLocator::probeCached(const QString &binaryPath, int timeoutMs
     if (probeFromCache(binaryPath, cached))
         return cached;
     const ProbeResult r = probeImpl(binaryPath, timeoutMs);
-    cacheProbe(binaryPath, r);
+    if (r.ok)
+        cacheProbe(binaryPath, r);
     return r;
 }
 
@@ -64,8 +76,10 @@ ProbeResult RuntimeLocator::probeCached(const QString &binaryPath, const QString
         return cached;
     }
     const ProbeResult r = probeImpl(binaryPath, timeoutMs);
-    cacheProbe(binaryPath, r);
-    writeDiskCache(binaryPath, cacheDir, r);
+    if (r.ok) {
+        cacheProbe(binaryPath, r);
+        writeDiskCache(binaryPath, cacheDir, r);
+    }
     return r;
 }
 

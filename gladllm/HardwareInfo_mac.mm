@@ -9,13 +9,16 @@ namespace gladllm {
 QList<GpuAdapter> HardwareInfo::detectAdapters()
 {
     QList<GpuAdapter> adapters;
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if (!device)
-        return adapters;
-    GpuAdapter adapter;
-    adapter.name = QString::fromNSString(device.name);
-    adapter.dedicatedBytes = static_cast<qint64>(device.recommendedMaxWorkingSetSize);
-    adapters.push_back(adapter);
+    @autoreleasepool {
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        if (!device)
+            return adapters;
+        GpuAdapter adapter;
+        adapter.name = QString::fromNSString(device.name);
+        adapter.dedicatedBytes = static_cast<qint64>(device.recommendedMaxWorkingSetSize);
+        adapters.push_back(adapter);
+        [device release];
+    }
     return adapters;
 }
 

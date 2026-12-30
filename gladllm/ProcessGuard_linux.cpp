@@ -1,6 +1,7 @@
 #include <csignal>
 #include <limits>
 #include <sys/prctl.h>
+#include <unistd.h>
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -12,7 +13,12 @@ namespace gladllm {
 
 void ProcessGuard::install(QProcess &proc)
 {
-    proc.setChildProcessModifier([]() { ::prctl(PR_SET_PDEATHSIG, SIGTERM); });
+    const pid_t parentPid = ::getpid();
+    proc.setChildProcessModifier([parentPid]() {
+        ::prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (::getppid() != parentPid)
+            ::_exit(1);
+    });
 }
 
 void ProcessGuard::attachParent(QProcess &)

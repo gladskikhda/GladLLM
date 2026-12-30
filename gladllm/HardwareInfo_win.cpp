@@ -27,7 +27,8 @@ QList<GpuAdapter> HardwareInfo::detectAdapters()
     if (SUCCEEDED(createFactory(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory)))) {
         for (UINT i = 0;; ++i) {
             IDXGIAdapter1 *adapter = nullptr;
-            if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND)
+            const HRESULT hr = factory->EnumAdapters1(i, &adapter);
+            if (FAILED(hr) || !adapter)
                 break;
             DXGI_ADAPTER_DESC1 desc = {};
             adapter->GetDesc1(&desc);

@@ -123,6 +123,8 @@ int main(int argc, char *argv[])
         else if (a == QStringLiteral("--stream-delay-ms"))
             streamDelayMs = qMax(0, value().toInt());
     }
+    if (apiKey.isEmpty())
+        apiKey = qEnvironmentVariable("LLAMA_API_KEY");
 
     // The probe runs `--version` / `--help`; keep them quick and truthful.
     // GLADLLM_MOCK_VERSION_DELAY_MS makes the probe deterministically slow, which

@@ -275,10 +275,40 @@ void TestServerProcess::startPassesApiTokenToTheServer()
     QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
     const QStringList argv = QString::fromUtf8(f.readAll()).split(u'\n');
     const int idx = argv.indexOf(QStringLiteral("--api-key"));
-    QVERIFY2(idx >= 0, "the server was started without --api-key");
-    QCOMPARE(argv.at(idx + 1), token);
+    QVERIFY2(idx < 0, "the server must receive LLAMA_API_KEY via environment, not argv");
+
+    const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(s->resolvedPort());
+    QNetworkAccessManager nam;
+    {
+        QNetworkRequest unauth(QUrl(baseUrl + QStringLiteral("/v1/models")));
+        QNetworkReply *reply = nam.get(unauth);
+        QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 5000);
+        QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 401);
+        reply->deleteLater();
+    }
+    {
+        QNetworkRequest auth(QUrl(baseUrl + QStringLiteral("/v1/models")));
+        auth.setRawHeader("Authorization", "Bearer " + token.toUtf8());
+        QNetworkReply *reply = nam.get(auth);
+        QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 5000);
+        QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 200);
+        reply->deleteLater();
+    }
     s->stop();
     QTRY_COMPARE_WITH_TIMEOUT(int(s->state()), int(RuntimeState::Stopped), 8000);
+
+    LlamaServerProcess::Options wildcardOpts;
+    wildcardOpts.program = QString::fromUtf8(GLADLLM_MOCK_SERVER);
+    wildcardOpts.host = QStringLiteral("0.0.0.0");
+    wildcardOpts.port = 0;
+    wildcardOpts.startupTimeoutMs = 10000;
+    wildcardOpts.logFile = logFile;
+    LlamaServerProcess wildcard(wildcardOpts);
+    QVERIFY(wildcard.start().isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(wildcard.state() == RuntimeState::Ready, 12000);
+    QVERIFY(wildcard.resolvedPort() > 0);
+    wildcard.stop();
+    QTRY_COMPARE_WITH_TIMEOUT(int(wildcard.state()), int(RuntimeState::Stopped), 8000);
 }
 
 void TestServerProcess::tokenDiffersBetweenStarts()
