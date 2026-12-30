@@ -375,6 +375,8 @@ QList<ModelEntry> ModelRegistry::scanModelsDir(const QString &modelsDir, const K
         return out;
     const QFileInfoList subdirs = base.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
     for (const QFileInfo &subdirInfo : subdirs) {
+        if (subdirInfo.fileName().startsWith(QLatin1Char('.')))
+            continue;
         const QDir d(subdirInfo.absoluteFilePath());
         const QStringList gguFs = ModelCatalog::allGguf(d.entryList(QDir::Files, QDir::Name));
         if (gguFs.isEmpty())
@@ -422,8 +424,8 @@ QList<ModelEntry> ModelRegistry::scanModelsDir(const QString &modelsDir, const K
             e.addedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
 
             e.modelPath = d.filePath(modelParts.first());
-            if (modelParts.size() > 1)
-                e.parts = {modelParts.cbegin() + 1, modelParts.cend()};
+            for (qsizetype i = 1; i < modelParts.size(); ++i)
+                e.parts.append(d.filePath(modelParts.at(i)));
             e.mmprojPath = mmprojPath;
             e.draftPath = draftPath;
             e.quantization = quant;

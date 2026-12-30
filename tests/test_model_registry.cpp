@@ -107,6 +107,8 @@ private slots:
     void rescansWhenIndexMissing();
     void scansAQuantNamedByTheProfile();
     void scansMultiQuantAsSeparateEntries();
+    void splitGgufKeepsAbsolutePartsAndMetadataAcrossLoads();
+    void skipsDotDirectoriesWhenScanning();
     void rebuildsOnCorruptIndex();
     void updateKeepsTheModelsOfABrokenIndex();
     void updateKeepsTheModelsOfAVersionMismatch();
@@ -219,6 +221,66 @@ void TestModelRegistry::scansMultiQuantAsSeparateEntries()
     }
     QVERIFY(sawQ4);
     QVERIFY(sawQ8);
+}
+
+void TestModelRegistry::splitGgufKeepsAbsolutePartsAndMetadataAcrossLoads()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString modelsDir = QDir(dir.path()).filePath(QStringLiteral("models"));
+    const QString repo = QDir(modelsDir).filePath(QStringLiteral("org__split"));
+    QVERIFY(QDir().mkpath(repo));
+    const QString p1 = writeFile(repo, QStringLiteral("model-Q8_0-00001-of-00002.gguf"));
+    const QString p2 = writeFile(repo, QStringLiteral("model-Q8_0-00002-of-00002.gguf"));
+    QVERIFY(!p1.isEmpty() && !p2.isEmpty());
+
+    const TaskRegistry tasks = makeTasks();
+    ModelEntry e;
+    e.id = QStringLiteral("org__split_Q8_0");
+    e.title = QStringLiteral("Split");
+    e.repo = QStringLiteral("org/split");
+    e.repoId = e.repo;
+    e.dir = repo;
+    e.modelPath = p1;
+    e.parts = {p2};
+    e.origin = ModelOrigin::Managed;
+    e.revision = QStringLiteral("abc123");
+    e.tasks = {QStringLiteral("fix")};
+    e.quantization = QStringLiteral("Q8_0");
+
+    QString err;
+    QVERIFY2(ModelRegistry::save(tasks, modelsDir, {e}, err), qPrintable(err));
+
+    bool rebuilt = false;
+    const QList<ModelEntry> first = ModelRegistry::load(tasks, modelsDir, rebuilt, err);
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+    QCOMPARE(first.size(), 1);
+    QCOMPARE(first.first().parts.size(), 1);
+    QVERIFY(QFileInfo(first.first().parts.first()).isAbsolute());
+    QCOMPARE(QFileInfo(first.first().parts.first()).canonicalFilePath(), QFileInfo(p2).canonicalFilePath());
+
+    const QList<ModelEntry> second = ModelRegistry::load(tasks, modelsDir, rebuilt, err);
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+    QCOMPARE(second.size(), 1);
+    QCOMPARE(second.first().revision, QStringLiteral("abc123"));
+    QCOMPARE(second.first().tasks, QStringList({QStringLiteral("fix")}));
+    QVERIFY2(ModelRegistry::removalError(second.first(), modelsDir, false, false).isEmpty(), qPrintable(ModelRegistry::removalError(second.first(), modelsDir, false, false)));
+}
+
+void TestModelRegistry::skipsDotDirectoriesWhenScanning()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString modelsDir = QDir(dir.path()).filePath(QStringLiteral("models"));
+    const QString stagingRepo = QDir(modelsDir).filePath(QStringLiteral(".staging/model-foo"));
+    QVERIFY(QDir().mkpath(stagingRepo));
+    QVERIFY(!writeFile(stagingRepo, QStringLiteral("bar-Q4_K_M.gguf")).isEmpty());
+
+    bool rebuilt = false;
+    QString err;
+    const QList<ModelEntry> loaded = ModelRegistry::load(makeTasks(), modelsDir, rebuilt, err);
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+    QVERIFY(loaded.isEmpty());
 }
 
 void TestModelRegistry::rebuildsOnCorruptIndex()
