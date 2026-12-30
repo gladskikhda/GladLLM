@@ -11,7 +11,11 @@ namespace gladllm {
 RuntimeHost::RuntimeHost(RuntimeSettings &settings, TaskRegistry tasks, KnownModels models, RuntimeHostOptions options, QObject *parent)
     : QObject(parent), m_tasks(std::move(tasks)), m_knownModels(std::move(models)), m_installedState(settings), m_launchProfiles(settings, m_knownModels),
       m_runtime(settings, m_launchProfiles, m_tasks, m_knownModels, &m_installedState), m_runtimeInstaller(settings, m_installedState),
-      m_modelInstaller(settings, m_runtime, m_installedState, m_tasks, m_knownModels), m_connectionProbe(settings), m_runtimeLog(settings)
+      m_modelInstaller(settings, m_runtime, m_installedState, m_tasks, m_knownModels), m_connectionProbe(settings)
+#ifdef GLADLLM_HAVE_GUI
+      ,
+      m_runtimeLog(settings)
+#endif
 {
     m_soleInstance = prepareAndAcquire(settings, options);
     if (m_instanceGuard) {
@@ -23,8 +27,10 @@ RuntimeHost::RuntimeHost(RuntimeSettings &settings, TaskRegistry tasks, KnownMod
     if (options.taskMessageHandler)
         setTaskMessageHandler(options.taskMessageHandler);
 
+#ifdef GLADLLM_HAVE_GUI
     m_runtimeLog.setServer(m_runtime.server());
     connect(&m_runtime, &RuntimeController::serverChanged, this, [this]() { m_runtimeLog.setServer(m_runtime.server()); });
+#endif
 }
 
 RuntimeHost::~RuntimeHost()
@@ -74,7 +80,9 @@ void RuntimeHost::shutdown()
     if (m_shutDown)
         return;
     m_shutDown = true;
+#ifdef GLADLLM_HAVE_GUI
     m_runtimeLog.setServer(nullptr);
+#endif
     m_modelInstaller.shutdown();
     m_runtimeInstaller.shutdown();
     m_runtime.shutdownSync();

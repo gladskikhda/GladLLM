@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "gladllm",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "description": "Shared Qt 6 static library for managing local llama.cpp servers and OpenAI-compatible LLM endpoints",
   "builtin-baseline": "794de0fc4752561d5a17c34f83195b3192e9764f",
   "dependencies": [

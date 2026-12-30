@@ -13,5 +13,7 @@ void gladllmInitResources()
         return;
     initialized = true;
     Q_INIT_RESOURCE(gladllm_launch);
+#ifdef GLADLLM_HAVE_TRANSLATIONS
     Q_INIT_RESOURCE(gladllm_translations);
+#endif
 }

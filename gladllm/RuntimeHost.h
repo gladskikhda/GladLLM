@@ -12,7 +12,9 @@
 #include "gladllm/ModelInstaller.h"
 #include "gladllm/RuntimeController.h"
 #include "gladllm/RuntimeInstaller.h"
+#ifdef GLADLLM_HAVE_GUI
 #include "gladllm/RuntimeLog.h"
+#endif
 #include "gladllm/SecretProvider.h"
 #include "gladllm/SingleInstanceGuard.h"
 #include "gladllm/TaskRegistry.h"
@@ -52,7 +54,9 @@ public:
     RuntimeInstaller &runtimeInstaller() { return m_runtimeInstaller; }
     ModelInstaller &modelInstaller() { return m_modelInstaller; }
     ConnectionProbe &connectionProbe() { return m_connectionProbe; }
+#ifdef GLADLLM_HAVE_GUI
     RuntimeLog &runtimeLog() { return m_runtimeLog; }
+#endif
 
     void retranslate();
     void shutdown();
@@ -71,7 +75,9 @@ private:
     RuntimeInstaller m_runtimeInstaller;
     ModelInstaller m_modelInstaller;
     ConnectionProbe m_connectionProbe;
+#ifdef GLADLLM_HAVE_GUI
     RuntimeLog m_runtimeLog;
+#endif
     bool m_shutDown = false;
 };
 

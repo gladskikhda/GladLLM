@@ -1,18 +1,18 @@
 cmake_minimum_required(VERSION 3.21)
 
-option(GLADLLM_BUILD_TESTS "Build the unit tests of gladllm" ON)
 option(GLADLLM_WITH_SECRETS "Build OS secret store backend" ON)
+option(GLADLLM_WITH_GUI "Build Qt6::Gui-dependent helpers (LogDocumentSync, RuntimeLog, QDesktopServices)" ON)
 
-# Configured on its own (cmake -S extern/gladllm) the module is the project and
-# sets up Qt, zlib, the warnings and the C++ standard itself; added by a host
-# (add_subdirectory) it inherits all of that and must not repeat it.
-# PROJECT_IS_TOP_LEVEL cannot tell the two apart: a directory that calls no
-# project() of its own inherits the host's value, which is true.
+set(_gladllm_is_top_level FALSE)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(GladLLM LANGUAGES CXX)
-    if(APPLE)
-        enable_language(OBJCXX)
-    endif()
+    set(_gladllm_is_top_level TRUE)
+endif()
+
+option(GLADLLM_BUILD_TESTS "Build the unit tests of gladllm" ${_gladllm_is_top_level})
+option(GLADLLM_INSTALL "Generate install targets for gladllm" ${_gladllm_is_top_level})
+
+if(_gladllm_is_top_level)
+    project(GladLLM VERSION 0.4.0 LANGUAGES CXX)
 
     if(MSVC)
         add_compile_options(/utf-8)
@@ -29,134 +29,173 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # Set before qt_standard_project_setup, which would default it elsewhere on Windows.
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
-    set(GLADLLM_QT_COMPONENTS Core Gui Network Concurrent LinguistTools)
+    set(GLADLLM_QT_COMPONENTS Core Network Concurrent)
+    if(GLADLLM_WITH_GUI)
+        list(APPEND GLADLLM_QT_COMPONENTS Gui)
+    endif()
     if(GLADLLM_BUILD_TESTS)
         list(APPEND GLADLLM_QT_COMPONENTS Test Qml)
     endif()
     find_package(Qt6 6.10 REQUIRED COMPONENTS ${GLADLLM_QT_COMPONENTS})
+    find_package(Qt6 6.10 QUIET COMPONENTS LinguistTools)
     find_package(ZLIB REQUIRED)
     # After find_package(Qt6): it reads the Qt version the find has set.
     qt_standard_project_setup(REQUIRES 6.10)
 endif()
 
-qt_add_library(gladllm STATIC
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
+
+if(NOT TARGET Qt6::Core)
+    find_package(Qt6 6.10 REQUIRED COMPONENTS Core Network Concurrent)
+endif()
+if(GLADLLM_WITH_GUI AND NOT TARGET Qt6::Gui)
+    find_package(Qt6 6.10 REQUIRED COMPONENTS Gui)
+endif()
+if(NOT TARGET ZLIB::ZLIB)
+    find_package(ZLIB REQUIRED)
+endif()
+if(NOT TARGET Qt6::lrelease)
+    find_package(Qt6 6.10 QUIET COMPONENTS LinguistTools)
+endif()
+
+set(GLADLLM_PUBLIC_HEADERS
     gladllm/ArchiveExtractor.h
-    gladllm/ArchiveExtractor.cpp
     gladllm/ByteSize.h
-    gladllm/ByteSize.cpp
     gladllm/ChatExchange.h
     gladllm/CheckFailure.h
     gladllm/ConnectionConfig.h
     gladllm/ConnectionMode.h
     gladllm/ConnectionProbe.h
-    gladllm/ConnectionProbe.cpp
     gladllm/DownloadGroup.h
-    gladllm/DownloadGroup.cpp
     gladllm/DownloadManager.h
-    gladllm/DownloadManager.cpp
     gladllm/DownloadTask.h
-    gladllm/DownloadTask.cpp
     gladllm/FileDigest.h
-    gladllm/FileDigest.cpp
     gladllm/HardwareInfo.h
-    gladllm/HardwareInfo.cpp
     gladllm/HostInfo.h
-    gladllm/HostInfo.cpp
     gladllm/HttpClient.h
-    gladllm/HttpClient.cpp
     gladllm/InstallLockGuard.h
-    gladllm/InstallLockGuard.cpp
     gladllm/InstallTransaction.h
-    gladllm/InstallTransaction.cpp
     gladllm/InstalledBuildsModel.h
-    gladllm/InstalledBuildsModel.cpp
     gladllm/InstalledFilesModel.h
-    gladllm/InstalledFilesModel.cpp
     gladllm/InstalledReconcile.h
-    gladllm/InstalledReconcile.cpp
     gladllm/InstalledState.h
-    gladllm/InstalledState.cpp
     gladllm/KnownModels.h
-    gladllm/KnownModels.cpp
     gladllm/LaunchParametersModel.h
-    gladllm/LaunchParametersModel.cpp
     gladllm/LaunchProfile.h
-    gladllm/LaunchProfile.cpp
     gladllm/LaunchProfileStore.h
-    gladllm/LaunchProfileStore.cpp
     gladllm/LlamaClient.h
-    gladllm/LlamaClient.cpp
     gladllm/LlamaServerProcess.h
-    gladllm/LlamaServerProcess.cpp
-    gladllm/LogDocumentSync.h
-    gladllm/LogDocumentSync.cpp
     gladllm/ModelCatalog.h
-    gladllm/ModelCatalog.cpp
     gladllm/ModelDescriptor.h
     gladllm/ModelDescriptorJson.h
-    gladllm/ModelDescriptorJson.cpp
     gladllm/ModelInstaller.h
-    gladllm/ModelInstaller.cpp
     gladllm/ModelInstallTransaction.h
-    gladllm/ModelInstallTransaction.cpp
     gladllm/ModelMemoryEstimator.h
-    gladllm/ModelMemoryEstimator.cpp
     gladllm/ModelPreset.h
-    gladllm/ModelPreset.cpp
     gladllm/ModelPresetCatalog.h
-    gladllm/ModelPresetCatalog.cpp
     gladllm/ModelQuantModel.h
-    gladllm/ModelQuantModel.cpp
     gladllm/ModelRegistry.h
-    gladllm/ModelRegistry.cpp
     gladllm/ModuleResources.h
-    gladllm/ModuleResources.cpp
     gladllm/ProcessGuard.h
     gladllm/ProfileStorage.h
-    gladllm/ProfileStorage.cpp
     gladllm/ProfileStore.h
     gladllm/ReleaseAsset.h
     gladllm/ReleaseCatalog.h
-    gladllm/ReleaseCatalog.cpp
     gladllm/RequestParametersModel.h
-    gladllm/RequestParametersModel.cpp
     gladllm/RequestProfile.h
-    gladllm/RequestProfile.cpp
     gladllm/RequestJournal.h
-    gladllm/RequestJournal.cpp
     gladllm/ResolvedConnection.h
     gladllm/RuntimeController.h
-    gladllm/RuntimeController.cpp
     gladllm/RuntimeHost.h
-    gladllm/RuntimeHost.cpp
     gladllm/RuntimeInstaller.h
-    gladllm/RuntimeInstaller.cpp
     gladllm/RuntimeLocator.h
-    gladllm/RuntimeLocator.cpp
-    gladllm/RuntimeLog.h
-    gladllm/RuntimeLog.cpp
     gladllm/RuntimePaths.h
-    gladllm/RuntimePaths.cpp
     gladllm/RuntimeSettings.h
     gladllm/RuntimeState.h
     gladllm/SecretProvider.h
     gladllm/SecretStore.h
-    gladllm/SecretStore.cpp
     gladllm/ServerCapabilities.h
-    gladllm/ServerCapabilities.cpp
     gladllm/ServerLaunchConfig.h
-    gladllm/ServerLaunchConfig.cpp
     gladllm/ServerOwner.h
-    gladllm/ServerOwner.cpp
     gladllm/SingleInstanceGuard.h
-    gladllm/SingleInstanceGuard.cpp
     gladllm/StagedInstall.h
-    gladllm/StagedInstall.cpp
     gladllm/TaskRegistry.h
-    gladllm/TaskRegistry.cpp
     gladllm/ZipWriter.h
+)
+
+qt_add_library(gladllm STATIC
+    ${GLADLLM_PUBLIC_HEADERS}
+    gladllm/ArchiveExtractor.cpp
+    gladllm/ByteSize.cpp
+    gladllm/ConnectionProbe.cpp
+    gladllm/DownloadGroup.cpp
+    gladllm/DownloadManager.cpp
+    gladllm/DownloadTask.cpp
+    gladllm/FileDigest.cpp
+    gladllm/HardwareInfo.cpp
+    gladllm/HostInfo.cpp
+    gladllm/HttpClient.cpp
+    gladllm/InstallLockGuard.cpp
+    gladllm/InstallTransaction.cpp
+    gladllm/InstalledBuildsModel.cpp
+    gladllm/InstalledFilesModel.cpp
+    gladllm/InstalledReconcile.cpp
+    gladllm/InstalledState.cpp
+    gladllm/KnownModels.cpp
+    gladllm/LaunchParametersModel.cpp
+    gladllm/LaunchProfile.cpp
+    gladllm/LaunchProfileStore.cpp
+    gladllm/LlamaClient.cpp
+    gladllm/LlamaServerProcess.cpp
+    gladllm/ModelCatalog.cpp
+    gladllm/ModelDescriptorJson.cpp
+    gladllm/ModelInstaller.cpp
+    gladllm/ModelInstallTransaction.cpp
+    gladllm/ModelMemoryEstimator.cpp
+    gladllm/ModelPreset.cpp
+    gladllm/ModelPresetCatalog.cpp
+    gladllm/ModelQuantModel.cpp
+    gladllm/ModelRegistry.cpp
+    gladllm/ModuleResources.cpp
+    gladllm/ProfileStorage.cpp
+    gladllm/ReleaseCatalog.cpp
+    gladllm/RequestParametersModel.cpp
+    gladllm/RequestProfile.cpp
+    gladllm/RequestJournal.cpp
+    gladllm/RuntimeController.cpp
+    gladllm/RuntimeHost.cpp
+    gladllm/RuntimeInstaller.cpp
+    gladllm/RuntimeLocator.cpp
+    gladllm/RuntimePaths.cpp
+    gladllm/ServerCapabilities.cpp
+    gladllm/ServerLaunchConfig.cpp
+    gladllm/ServerOwner.cpp
+    gladllm/SecretStore.cpp
+    gladllm/SingleInstanceGuard.cpp
+    gladllm/StagedInstall.cpp
+    gladllm/TaskRegistry.cpp
     gladllm/ZipWriter.cpp
 )
+add_library(GladLLM::gladllm ALIAS gladllm)
+set_target_properties(gladllm PROPERTIES AUTOMOC ON)
+target_compile_features(gladllm PUBLIC cxx_std_20)
+
+if(GLADLLM_WITH_GUI)
+    list(APPEND GLADLLM_PUBLIC_HEADERS
+        gladllm/LogDocumentSync.h
+        gladllm/RuntimeLog.h
+    )
+    target_sources(gladllm PRIVATE
+        gladllm/LogDocumentSync.h
+        gladllm/LogDocumentSync.cpp
+        gladllm/RuntimeLog.h
+        gladllm/RuntimeLog.cpp
+    )
+    target_link_libraries(gladllm PUBLIC Qt6::Gui)
+    target_compile_definitions(gladllm PUBLIC GLADLLM_HAVE_GUI)
+endif()
 
 if(WIN32)
     target_sources(gladllm PRIVATE
@@ -207,28 +246,75 @@ target_include_directories(gladllm PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
     $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(gladllm PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent ZLIB::ZLIB)
+target_link_libraries(gladllm
+    PUBLIC Qt6::Core Qt6::Network Qt6::Concurrent
+    PRIVATE ZLIB::ZLIB
+)
 
+set(_gladllm_resource_targets "")
 qt_add_resources(gladllm "gladllm_launch"
     PREFIX "/gladllm"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources"
     FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/resources/serverLaunch.json"
+    OUTPUT_TARGETS _gladllm_launch_targets
 )
+list(APPEND _gladllm_resource_targets ${_gladllm_launch_targets})
 
-qt_add_lrelease(gladllm
-    TS_FILES
-        "${CMAKE_CURRENT_SOURCE_DIR}/i18n/gladllm_ru.ts"
-    QM_FILES_OUTPUT_VARIABLE _gladllm_qm_files
-)
-qt_add_resources(gladllm "gladllm_translations"
-    PREFIX "/gladllm/i18n"
-    BASE "${CMAKE_CURRENT_BINARY_DIR}"
-    FILES ${_gladllm_qm_files}
-)
+if(TARGET Qt6::lrelease)
+    qt_add_lrelease(gladllm
+        TS_FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/i18n/gladllm_ru.ts"
+        QM_FILES_OUTPUT_VARIABLE _gladllm_qm_files
+    )
+    qt_add_resources(gladllm "gladllm_translations"
+        PREFIX "/gladllm/i18n"
+        BASE "${CMAKE_CURRENT_BINARY_DIR}"
+        FILES ${_gladllm_qm_files}
+        OUTPUT_TARGETS _gladllm_translation_targets
+    )
+    list(APPEND _gladllm_resource_targets ${_gladllm_translation_targets})
+    target_compile_definitions(gladllm PRIVATE GLADLLM_HAVE_TRANSLATIONS)
+endif()
+
+if(GLADLLM_INSTALL)
+    include(GNUInstallDirs)
+    include(CMakePackageConfigHelpers)
+
+    install(TARGETS gladllm ${_gladllm_resource_targets}
+        EXPORT GladLLMTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        OBJECTS DESTINATION ${CMAKE_INSTALL_LIBDIR}/objects
+    )
+    install(FILES ${GLADLLM_PUBLIC_HEADERS}
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gladllm
+    )
+    install(EXPORT GladLLMTargets
+        FILE GladLLMTargets.cmake
+        NAMESPACE GladLLM::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GladLLM
+    )
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GladLLMConfig.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/GladLLMConfig.cmake"
+        INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GladLLM
+    )
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/GladLLMConfigVersion.cmake"
+        VERSION "${PROJECT_VERSION}"
+        COMPATIBILITY SameMinorVersion
+    )
+    install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/GladLLMConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/GladLLMConfigVersion.cmake"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GladLLM
+    )
+endif()
 
 if(GLADLLM_BUILD_TESTS)
-    if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    if(_gladllm_is_top_level)
         enable_testing()
     endif()
     add_subdirectory(tests)
