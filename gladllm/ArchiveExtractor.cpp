@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileDevice>
@@ -164,7 +165,7 @@ ExtractResult ArchiveExtractor::extractArchive(const QString &archivePath, const
     if (archivePath.endsWith(QStringLiteral(".tar.gz"), Qt::CaseInsensitive) || archivePath.endsWith(QStringLiteral(".tgz"), Qt::CaseInsensitive))
         return extractTarGz(archivePath, destDir);
     ExtractResult r;
-    r.error = QObject::tr("Unsupported archive type: %1").arg(archivePath);
+    r.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "Unsupported archive type: %1").arg(archivePath);
     return r;
 }
 
@@ -173,11 +174,11 @@ ExtractResult ArchiveExtractor::extractZip(const QString &zipPath, const QString
     ExtractResult result;
     QFile archive(zipPath);
     if (!archive.open(QIODevice::ReadOnly)) {
-        result.error = QObject::tr("Unable to open archive: %1").arg(zipPath);
+        result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "Unable to open archive: %1").arg(zipPath);
         return result;
     }
     if (archive.size() > maxArchiveBytes) {
-        result.error = QObject::tr("Archive is too large");
+        result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "Archive is too large");
         return result;
     }
     const QByteArray data = archive.readAll();
@@ -313,12 +314,12 @@ ExtractResult ArchiveExtractor::extractZip(const QString &zipPath, const QString
 
         const QString destination = QDir(destDir).filePath(entry.name);
         if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
-            result.error = QObject::tr("unable to create directory for %1").arg(destination);
+            result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "unable to create directory for %1").arg(destination);
             return result;
         }
         QFile output(destination);
         if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            result.error = QObject::tr("unable to write %1").arg(destination);
+            result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "unable to write %1").arg(destination);
             return result;
         }
 
@@ -345,7 +346,7 @@ ExtractResult ArchiveExtractor::extractZip(const QString &zipPath, const QString
             extractionError = QStringLiteral("unsupported zip compression method");
         }
         if (!extractionError.isEmpty() || !output.flush()) {
-            result.error = extractionError.isEmpty() ? QObject::tr("unable to write %1").arg(destination) : extractionError;
+            result.error = extractionError.isEmpty() ? QCoreApplication::translate("gladllm::ArchiveExtractor", "unable to write %1").arg(destination) : extractionError;
             return result;
         }
         output.close();
@@ -431,11 +432,11 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
     ExtractResult result;
     QFile archive(tarGzPath);
     if (!archive.open(QIODevice::ReadOnly)) {
-        result.error = QObject::tr("Unable to open archive: %1").arg(tarGzPath);
+        result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "Unable to open archive: %1").arg(tarGzPath);
         return result;
     }
     if (archive.size() > maxArchiveBytes) {
-        result.error = QObject::tr("Archive is too large");
+        result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "Archive is too large");
         return result;
     }
     const QByteArray compressed = archive.readAll();
@@ -488,11 +489,11 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
     }
     inflateEnd(&stream);
     if (ratioBomb) {
-        result.error = QObject::tr("archive compression ratio exceeds limit");
+        result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "archive compression ratio exceeds limit");
         return result;
     }
     if (bomb) {
-        result.error = QObject::tr("archive total uncompressed size exceeds limit");
+        result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "archive total uncompressed size exceeds limit");
         return result;
     }
     if (zres != Z_STREAM_END) {
@@ -597,7 +598,7 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
             const QString target = !paxLinkpath.isEmpty() ? paxLinkpath : linkName;
 
             if (target.startsWith(QLatin1Char('/')) || target.contains(QLatin1String("..")) || target.contains(QLatin1Char('\\')) || target.contains(QLatin1Char(':'))) {
-                result.warning = QObject::tr("Skipped unsafe symlink %1").arg(normalized);
+                result.warning = QCoreApplication::translate("gladllm::ArchiveExtractor", "Skipped unsafe symlink %1").arg(normalized);
                 continue;
             }
             if (normalized.isEmpty())
@@ -610,7 +611,7 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
             written.insert(duplicateKey);
             const QString dest = QDir(destDir).filePath(normalized);
             if (!QDir().mkpath(QFileInfo(dest).absolutePath())) {
-                result.error = QObject::tr("unable to create directory for %1").arg(dest);
+                result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "unable to create directory for %1").arg(dest);
                 return result;
             }
             if (QFile::exists(dest))
@@ -618,11 +619,11 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
             if (QFile::link(target, dest))
                 continue;
 
-            result.warning = QObject::tr("Unable to create symlink %1 (skipped)").arg(normalized);
+            result.warning = QCoreApplication::translate("gladllm::ArchiveExtractor", "Unable to create symlink %1 (skipped)").arg(normalized);
             continue;
         }
         if (typeflag == '1') {  // hardlink
-            result.warning = QObject::tr("Skipped hardlink %1").arg(normalized);
+            result.warning = QCoreApplication::translate("gladllm::ArchiveExtractor", "Skipped hardlink %1").arg(normalized);
             continue;
         }
         if (typeflag != '0' && typeflag != 0 && typeflag != '7') {
@@ -634,11 +635,11 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
             return result;
         }
         if (result.fileCount >= kMaxFiles) {
-            result.error = QObject::tr("archive contains too many files");
+            result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "archive contains too many files");
             return result;
         }
         if (result.totalBytes > kMaxTotalBytes - fileSize) {
-            result.error = QObject::tr("archive total uncompressed size exceeds limit");
+            result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "archive total uncompressed size exceeds limit");
             return result;
         }
         const QString duplicateKey = normalized.toLower();
@@ -650,22 +651,22 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
 
         const QString dest = QDir(destDir).filePath(normalized);
         if (!QDir().mkpath(QFileInfo(dest).absolutePath())) {
-            result.error = QObject::tr("unable to create directory for %1").arg(dest);
+            result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "unable to create directory for %1").arg(dest);
             return result;
         }
         QFile output(dest);
         if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            result.error = QObject::tr("unable to write %1").arg(dest);
+            result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "unable to write %1").arg(dest);
             return result;
         }
         if (fileSize > 0 && output.write(payload) != fileSize) {
             output.close();
-            result.error = QObject::tr("unable to write %1").arg(dest);
+            result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "unable to write %1").arg(dest);
             return result;
         }
         if (!output.flush()) {
             output.close();
-            result.error = QObject::tr("unable to write %1").arg(dest);
+            result.error = QCoreApplication::translate("gladllm::ArchiveExtractor", "unable to write %1").arg(dest);
             return result;
         }
         output.close();

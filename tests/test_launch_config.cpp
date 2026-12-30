@@ -75,6 +75,7 @@ private slots:
     void draftModelReportsSecretLikeNames();
     void apiKeyDoesNotSettleInTheUserJson();
     void argvFormatsLargeIntegerWithoutScientificNotation();
+    void argvHonorsServerCapabilities();
 };
 
 static ServerCapabilities modernCaps()
@@ -454,6 +455,44 @@ void TestLaunchConfig::argvFormatsLargeIntegerWithoutScientificNotation()
     cfg.parameters.append(makeParameter(QStringLiteral("ctx-size"), LaunchValueKind::Number, QVariant(1000000.0), 1));
     const QStringList args = cfg.toArguments(modernCaps());
     QCOMPARE(args, (QStringList{QStringLiteral("--ctx-size"), QStringLiteral("1000000")}));
+}
+
+void TestLaunchConfig::argvHonorsServerCapabilities()
+{
+    ServerLaunchConfig cfg;
+    cfg.host.clear();
+    cfg.parameters.append(makeParameter(QStringLiteral("jinja"), LaunchValueKind::Flag, QVariant(), 1));
+    cfg.parameters.append(makeParameter(QStringLiteral("cache-type-k"), LaunchValueKind::Text, QVariant(QStringLiteral("q8_0")), 2));
+    cfg.parameters.append(makeParameter(QStringLiteral("-ctv"), LaunchValueKind::Text, QVariant(QStringLiteral("q8_0")), 3));
+    cfg.parameters.append(makeParameter(QStringLiteral("flash-attn"), LaunchValueKind::Text, QVariant(QStringLiteral("on")), 4));
+
+    // Unprobed default capabilities keep parameters intact.
+    const QStringList unprobed = cfg.toArguments(ServerCapabilities{});
+    QVERIFY(unprobed.contains(QStringLiteral("--jinja")));
+    QVERIFY(unprobed.contains(QStringLiteral("--cache-type-k")));
+    QVERIFY(unprobed.contains(QStringLiteral("-ctv")));
+    QVERIFY(unprobed.contains(QStringLiteral("on")));
+
+    // Older build drops jinja/ctk/ctv and downgrades flash-attn value to bare flag.
+    ServerCapabilities old;
+    old.ok = true;
+    old.build = QStringLiteral("b4200");
+    old.supportsJinja = false;
+    old.supportsCacheTypeK = false;
+    old.supportsCacheTypeV = false;
+    old.supportsFlashAttn = true;
+    old.supportsFlashAttnValue = false;
+    const QStringList oldArgs = cfg.toArguments(old);
+    QCOMPARE(oldArgs, QStringList{QStringLiteral("--flash-attn")});
+
+    // flash-attn "off" is omitted when only bare flag is supported.
+    cfg.parameters.last().value = QStringLiteral("off");
+    QVERIFY(cfg.toArguments(old).isEmpty());
+
+    // Without flash-attn support, it is omitted completely.
+    old.supportsFlashAttn = false;
+    cfg.parameters.last().value = QStringLiteral("on");
+    QVERIFY(cfg.toArguments(old).isEmpty());
 }
 
 QTEST_MAIN(TestLaunchConfig)

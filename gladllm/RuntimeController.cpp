@@ -206,19 +206,23 @@ RuntimePaths RuntimeController::currentPaths() const
     return RuntimePaths(m_settings.runtimeRootDir(), m_settings.runtimeModelsDir());
 }
 
-void RuntimeController::setSingleInstanceHeld(bool held)
+void RuntimeController::setSingleInstanceHeld(bool held, const QString &reason)
 {
-    if (m_lockedOut == held)
+    if (m_lockedOut == held) {
+        if (held && !reason.isEmpty())
+            setStatusMessage(reason);
         return;
+    }
     m_lockedOut = held;
     if (held) {
         if (m_orphan.isValid()) {
             m_orphan = ServerOwnerRecord{};
             emit orphanChanged();
         }
-        setStatusMessage(tr("Another %1 instance is already running; "
-                            "local server operations are disabled.")
-                             .arg(applicationName()));
+        setStatusMessage(!reason.isEmpty() ? reason
+                                           : tr("Another %1 instance is already running; "
+                                                "local server operations are disabled.")
+                                                 .arg(applicationName()));
     } else {
         scanForOrphanedServer();
     }
@@ -236,7 +240,7 @@ void RuntimeController::refreshSingleInstanceLock()
         return;
     QString error;
     const bool soleInstance = m_instanceGuard->tryAcquire(error);
-    setSingleInstanceHeld(!soleInstance);
+    setSingleInstanceHeld(!soleInstance, error);
 }
 
 void RuntimeController::setState(RuntimeState next)

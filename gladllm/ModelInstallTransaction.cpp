@@ -1,4 +1,5 @@
 #include "gladllm/ModelInstallTransaction.h"
+#include <QCoreApplication>
 
 #include <QDateTime>
 #include <QDir>
@@ -345,17 +346,17 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
             } else {
                 rev = ModelCatalog::fetchHeadSha(nullptr, repo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
                 if (rev.isEmpty())
-                    return {InstallPlan{}, err.isEmpty() ? QObject::tr("Could not resolve repository %1").arg(repo) : err};
+                    return {InstallPlan{}, err.isEmpty() ? QCoreApplication::translate("gladllm::ModelInstallTransaction", "Could not resolve repository %1").arg(repo) : err};
             }
             const QList<HfFile> tree = ModelCatalog::fetchTree(nullptr, repo, rev, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
             if (tree.isEmpty())
-                return {InstallPlan{}, err.isEmpty() ? QObject::tr("No files found in %1").arg(repo) : err};
+                return {InstallPlan{}, err.isEmpty() ? QCoreApplication::translate("gladllm::ModelInstallTransaction", "No files found in %1").arg(repo) : err};
 
             QStringList modelNames;
             QString mmprojRel;
             selectModelFiles(tree, prefer, preferMmproj, &modelNames, mmprojRel);
             if (modelNames.isEmpty())
-                return {InstallPlan{}, QObject::tr("No usable model file found in %1").arg(repo)};
+                return {InstallPlan{}, QCoreApplication::translate("gladllm::ModelInstallTransaction", "No usable model file found in %1").arg(repo)};
 
             QString mtpRel;
             QString mtpRepo;
@@ -370,11 +371,11 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
                 } else {
                     mtpRevision = ModelCatalog::fetchHeadSha(nullptr, mtpRepo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
                     if (mtpRevision.isEmpty())
-                        return {InstallPlan{}, err.isEmpty() ? QObject::tr("Could not resolve repository %1").arg(mtpRepo) : err};
+                        return {InstallPlan{}, err.isEmpty() ? QCoreApplication::translate("gladllm::ModelInstallTransaction", "Could not resolve repository %1").arg(mtpRepo) : err};
                 }
                 mtpTree = mtpRepo == repo ? tree : ModelCatalog::fetchTree(nullptr, mtpRepo, mtpRevision, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
                 if (mtpTree.isEmpty())
-                    return {InstallPlan{}, err.isEmpty() ? QObject::tr("No files found in %1").arg(mtpRepo) : err};
+                    return {InstallPlan{}, err.isEmpty() ? QCoreApplication::translate("gladllm::ModelInstallTransaction", "No files found in %1").arg(mtpRepo) : err};
                 const QString wantLeaf = ModelCatalog::leafName(preset.mtp);
                 for (const HfFile &f : mtpTree) {
                     if (!f.isDir && ModelCatalog::leafName(f.path) == wantLeaf) {
@@ -383,7 +384,7 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
                     }
                 }
                 if (mtpRel.isEmpty())
-                    return {InstallPlan{}, QObject::tr("Draft module %1 not found in %2").arg(preset.mtp, mtpRepo)};
+                    return {InstallPlan{}, QCoreApplication::translate("gladllm::ModelInstallTransaction", "Draft module %1 not found in %2").arg(preset.mtp, mtpRepo)};
             }
 
             InstallPlan p;
@@ -639,7 +640,7 @@ bool ModelInstallTransaction::preserveExistingFiles(const QString &finalDir, con
 {
     auto fail = [error](const QString &path) {
         if (error)
-            *error = QObject::tr("Unable to keep the existing file %1").arg(path);
+            *error = QCoreApplication::translate("gladllm::ModelInstallTransaction", "Unable to keep the existing file %1").arg(path);
         return false;
     };
 

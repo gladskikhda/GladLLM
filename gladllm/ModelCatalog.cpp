@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -53,7 +54,7 @@ GetResult pullGet(QNetworkAccessManager *nam, const QUrl &url, const QByteArray 
     GetResult result;
     result.status = response.status > 0 ? response.status : -1;
     result.body = response.body;
-    result.error = response.timedOut ? QObject::tr("request timed out") : response.error;
+    result.error = response.timedOut ? QCoreApplication::translate("gladllm::ModelCatalog", "request timed out") : response.error;
     for (const auto &header : response.headers) {
         if (header.first.compare(QByteArrayLiteral("Link"), Qt::CaseInsensitive) == 0)
             result.linkHeader = header.second;
@@ -92,7 +93,7 @@ QList<HfFile> ModelCatalog::parseTreeJson(const QJsonArray &items, QString &erro
         out.append(std::move(f));
     }
     if (out.isEmpty() && !items.isEmpty())
-        error = QObject::tr("The Hugging Face tree response contained no files");
+        error = QCoreApplication::translate("gladllm::ModelCatalog", "The Hugging Face tree response contained no files");
     return out;
 }
 
@@ -204,18 +205,19 @@ QString ModelCatalog::fetchHeadSha(QNetworkAccessManager *nam, const QString &re
     const QUrl url(origin + QStringLiteral("/api/models/%1").arg(encodePath(repo)));
     const GetResult res = pullGet(nam, url, authorization, timeoutMs);
     if (res.status != 200) {
-        error = res.status > 0 ? QObject::tr("Hugging Face API returned HTTP %1 for %2").arg(res.status).arg(repo) : QObject::tr("Hugging Face request failed for %1: %2").arg(repo, res.error);
+        error = res.status > 0 ? QCoreApplication::translate("gladllm::ModelCatalog", "Hugging Face API returned HTTP %1 for %2").arg(res.status).arg(repo)
+                               : QCoreApplication::translate("gladllm::ModelCatalog", "Hugging Face request failed for %1: %2").arg(repo, res.error);
         return QString();
     }
     QJsonParseError perr;
     const QJsonDocument doc = QJsonDocument::fromJson(res.body, &perr);
     if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
-        error = QObject::tr("Malformed model info from Hugging Face");
+        error = QCoreApplication::translate("gladllm::ModelCatalog", "Malformed model info from Hugging Face");
         return QString();
     }
     const QString sha = doc.object().value(QStringLiteral("sha")).toString();
     if (sha.isEmpty()) {
-        error = QObject::tr("Hugging Face response has no commit SHA for %1").arg(repo);
+        error = QCoreApplication::translate("gladllm::ModelCatalog", "Hugging Face response has no commit SHA for %1").arg(repo);
         return QString();
     }
     return sha;
@@ -231,14 +233,14 @@ QList<HfFile> ModelCatalog::fetchTree(QNetworkAccessManager *nam, const QString 
     while (guard-- > 0) {
         const GetResult res = pullGet(nam, QUrl(pageUrl), authorization, timeoutMs);
         if (res.status != 200) {
-            error = res.status > 0 ? QObject::tr("Hugging Face API returned HTTP %1 for tree of %2").arg(res.status).arg(repo)
-                                   : QObject::tr("Hugging Face request failed for tree of %1: %2").arg(repo, res.error);
+            error = res.status > 0 ? QCoreApplication::translate("gladllm::ModelCatalog", "Hugging Face API returned HTTP %1 for tree of %2").arg(res.status).arg(repo)
+                                   : QCoreApplication::translate("gladllm::ModelCatalog", "Hugging Face request failed for tree of %1: %2").arg(repo, res.error);
             return QList<HfFile>();
         }
         QJsonParseError perr;
         const QJsonDocument doc = QJsonDocument::fromJson(res.body, &perr);
         if (perr.error != QJsonParseError::NoError || !doc.isArray()) {
-            error = QObject::tr("Malformed tree response from Hugging Face");
+            error = QCoreApplication::translate("gladllm::ModelCatalog", "Malformed tree response from Hugging Face");
             return QList<HfFile>();
         }
         QString parseErr;
@@ -250,7 +252,7 @@ QList<HfFile> ModelCatalog::fetchTree(QNetworkAccessManager *nam, const QString 
         const QUrl current(pageUrl);
         const QUrl resolved = current.resolved(next);
         if (!HttpClient::isSameOrigin(current, resolved)) {
-            error = QObject::tr("The Hugging Face pagination points at another host — the file list may be incomplete.");
+            error = QCoreApplication::translate("gladllm::ModelCatalog", "The Hugging Face pagination points at another host — the file list may be incomplete.");
             break;
         }
         pageUrl = resolved.toString();

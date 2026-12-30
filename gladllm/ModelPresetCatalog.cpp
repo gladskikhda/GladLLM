@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -22,17 +23,17 @@ QList<ModelPreset> readFile(const QString &path, const QString &fileDesc, QStrin
     QFile f(path);
     if (!f.exists()) {
         if (!missingIsOk)
-            error = QObject::tr("%1 not found: %2").arg(fileDesc, path);
+            error = QCoreApplication::translate("gladllm::ModelPresetCatalog", "%1 not found: %2").arg(fileDesc, path);
         return QList<ModelPreset>();
     }
     if (!f.open(QIODevice::ReadOnly)) {
-        error = QObject::tr("Unable to read %1: %2").arg(fileDesc, path);
+        error = QCoreApplication::translate("gladllm::ModelPresetCatalog", "Unable to read %1: %2").arg(fileDesc, path);
         return QList<ModelPreset>();
     }
     QJsonParseError perr;
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
     if (perr.error != QJsonParseError::NoError) {
-        error = QObject::tr("%1 is malformed: %2").arg(fileDesc, perr.errorString());
+        error = QCoreApplication::translate("gladllm::ModelPresetCatalog", "%1 is malformed: %2").arg(fileDesc, perr.errorString());
         return QList<ModelPreset>();
     }
     QJsonArray arr;
@@ -41,7 +42,7 @@ QList<ModelPreset> readFile(const QString &path, const QString &fileDesc, QStrin
         if (root.contains(QLatin1String(kUserSchemaKey))) {
             const int version = root.value(QLatin1String(kUserSchemaKey)).toInt(-1);
             if (version > kUserSchemaVersion) {
-                error = QObject::tr("%1 uses an unsupported schema version (%2; supported: %3)").arg(fileDesc).arg(version).arg(kUserSchemaVersion);
+                error = QCoreApplication::translate("gladllm::ModelPresetCatalog", "%1 uses an unsupported schema version (%2; supported: %3)").arg(fileDesc).arg(version).arg(kUserSchemaVersion);
                 return QList<ModelPreset>();
             }
         }
@@ -49,7 +50,7 @@ QList<ModelPreset> readFile(const QString &path, const QString &fileDesc, QStrin
     } else if (doc.isArray()) {
         arr = doc.array();
     } else {
-        error = QObject::tr("%1 has an unexpected shape").arg(fileDesc);
+        error = QCoreApplication::translate("gladllm::ModelPresetCatalog", "%1 has an unexpected shape").arg(fileDesc);
         return QList<ModelPreset>();
     }
     return ModelPresetCatalog::parse(arr, error);
@@ -69,7 +70,7 @@ QList<ModelPreset> ModelPresetCatalog::parse(const QJsonArray &arr, QString &err
         out.append(p);
     }
     if (out.isEmpty() && !arr.isEmpty())
-        error = QObject::tr("The preset catalog contained no usable presets");
+        error = QCoreApplication::translate("gladllm::ModelPresetCatalog", "The preset catalog contained no usable presets");
     return out;
 }
 
@@ -122,7 +123,7 @@ QList<ModelPreset> ModelPresetCatalog::expand(const QList<ModelDescriptor> &mode
 QList<ModelPreset> ModelPresetCatalog::load(const QList<ModelPreset> &builtIn, const QString &userCatalogPath, QString &error)
 {
     QString userErr;
-    const QList<ModelPreset> user = readFile(userCatalogPath, QObject::tr("user preset catalog"), userErr, /*missingIsOk=*/true);
+    const QList<ModelPreset> user = readFile(userCatalogPath, QCoreApplication::translate("gladllm::ModelPresetCatalog", "user preset catalog"), userErr, /*missingIsOk=*/true);
     if (!userErr.isEmpty())
         error = userErr;
 
@@ -154,12 +155,12 @@ bool ModelPresetCatalog::save(const QString &userCatalogPath, const QList<ModelP
 
     QSaveFile f(userCatalogPath);
     if (!f.open(QIODevice::WriteOnly)) {
-        error = QObject::tr("Unable to write preset catalog: %1").arg(f.errorString());
+        error = QCoreApplication::translate("gladllm::ModelPresetCatalog", "Unable to write preset catalog: %1").arg(f.errorString());
         return false;
     }
     f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     if (!f.commit()) {
-        error = QObject::tr("Unable to commit preset catalog: %1").arg(f.errorString());
+        error = QCoreApplication::translate("gladllm::ModelPresetCatalog", "Unable to commit preset catalog: %1").arg(f.errorString());
         return false;
     }
     return true;
@@ -170,7 +171,7 @@ bool ModelPresetCatalog::resetUserCatalog(const QString &userCatalogPath, QStrin
     QFile f(userCatalogPath);
     if (f.exists()) {
         if (!f.remove()) {
-            error = QObject::tr("Unable to remove user catalog: %1").arg(f.errorString());
+            error = QCoreApplication::translate("gladllm::ModelPresetCatalog", "Unable to remove user catalog: %1").arg(f.errorString());
             return false;
         }
     }

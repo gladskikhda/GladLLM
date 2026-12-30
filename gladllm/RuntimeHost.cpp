@@ -19,7 +19,7 @@ RuntimeHost::RuntimeHost(RuntimeSettings &settings, TaskRegistry tasks, KnownMod
 {
     m_soleInstance = prepareAndAcquire(settings, options);
     if (m_instanceGuard) {
-        m_runtime.setSingleInstanceHeld(!m_soleInstance);
+        m_runtime.setSingleInstanceHeld(!m_soleInstance, m_singleInstanceError);
         m_runtime.bindSingleInstanceGuard(m_instanceGuard.get());
     }
     if (options.secretProvider)

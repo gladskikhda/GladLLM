@@ -93,12 +93,38 @@ QStringList ServerLaunchConfig::toArguments(const ServerCapabilities &caps) cons
     if (port > 0)
         appendPair(args, QStringLiteral("--port"), QString::number(port));
 
+    const bool capsKnown = caps.ok || !caps.build.isEmpty();
     QList<LaunchParameter> rows = parameters;
     std::stable_sort(rows.begin(), rows.end(), [](const LaunchParameter &a, const LaunchParameter &b) { return a.order < b.order; });
     for (const LaunchParameter &p : rows) {
         if (LaunchProfile::reservedArgNames().contains(p.name))
             continue;  // owned by the fields above; never duplicated
-        args.append(p.name.startsWith(u'-') ? p.name : QStringLiteral("--") + p.name);
+        QString bare = p.name;
+        while (bare.startsWith(u'-'))
+            bare.remove(0, 1);
+        const QString flag = p.name.startsWith(u'-') ? p.name : QStringLiteral("--") + p.name;
+        if (capsKnown) {
+            if (bare == QLatin1String("jinja") && !caps.supportsJinja)
+                continue;
+            if ((bare == QLatin1String("cache-type-k") || bare == QLatin1String("ctk")) && !caps.supportsCacheTypeK)
+                continue;
+            if ((bare == QLatin1String("cache-type-v") || bare == QLatin1String("ctv")) && !caps.supportsCacheTypeV)
+                continue;
+            if (bare == QLatin1String("flash-attn") || bare == QLatin1String("fa")) {
+                if (!caps.supportsFlashAttn)
+                    continue;
+                if (!caps.supportsFlashAttnValue) {
+                    if (p.kind == LaunchValueKind::Text) {
+                        const QString val = p.value.toString().trimmed().toLower();
+                        if (val == QLatin1String("off") || val == QLatin1String("0") || val == QLatin1String("false"))
+                            continue;
+                    }
+                    args.append(flag);
+                    continue;
+                }
+            }
+        }
+        args.append(flag);
         if (p.kind == LaunchValueKind::Number)
             args.append(formatNumber(p.value.toDouble()));
         else if (p.kind == LaunchValueKind::Text)

@@ -1,4 +1,5 @@
 #include "gladllm/RuntimePaths.h"
+#include <QCoreApplication>
 
 #include <QDir>
 #include <QStandardPaths>
@@ -85,7 +86,7 @@ QString RuntimePaths::ensureDirectories() const
     const QStringList dirs = {m_rootDir, m_modelsDir, runtimeDir(), stagingDir(), modelStagingDir(), logsDir(), cacheDir()};
     for (const QString &dir : dirs) {
         if (!QDir().mkpath(dir))
-            return QObject::tr("Unable to create directory: %1").arg(dir);
+            return QCoreApplication::translate("gladllm::RuntimePaths", "Unable to create directory: %1").arg(dir);
     }
     return QString();
 }

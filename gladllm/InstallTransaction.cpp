@@ -75,27 +75,27 @@ InstallOutput InstallTransaction::start(const QString &archivePath, const Releas
 
     const QFileInfo zfi(archivePath);
     if (!zfi.exists()) {
-        out.error = QObject::tr("Downloaded archive missing: %1").arg(archivePath);
+        out.error = QCoreApplication::translate("gladllm::InstallTransaction", "Downloaded archive missing: %1").arg(archivePath);
         return out;
     }
     if (asset.size > 0 && zfi.size() != asset.size) {
-        out.error = QObject::tr("Downloaded archive size mismatch (expected %1, got %2)").arg(asset.size).arg(zfi.size());
+        out.error = QCoreApplication::translate("gladllm::InstallTransaction", "Downloaded archive size mismatch (expected %1, got %2)").arg(asset.size).arg(zfi.size());
         return out;
     }
     if (asset.sha256.isEmpty()) {
         // ADR 28: the runtime is verified against the digest the release
         // publishes. A release without one cannot be installed (ADR 212).
-        out.error = QObject::tr("This release did not publish a sha256 digest — the runtime cannot be installed.");
+        out.error = QCoreApplication::translate("gladllm::InstallTransaction", "This release did not publish a sha256 digest — the runtime cannot be installed.");
         return out;
     }
     bool hashRead = false;
     const QString actual = QString::fromLatin1(sha256File(archivePath, &hashRead));
     if (!hashRead) {
-        out.error = QObject::tr("Unable to read the downloaded archive: %1").arg(archivePath);
+        out.error = QCoreApplication::translate("gladllm::InstallTransaction", "Unable to read the downloaded archive: %1").arg(archivePath);
         return out;
     }
     if (actual != asset.sha256) {
-        out.error = QObject::tr("sha256 mismatch for the downloaded archive");
+        out.error = QCoreApplication::translate("gladllm::InstallTransaction", "sha256 mismatch for the downloaded archive");
         return out;
     }
 
@@ -117,16 +117,16 @@ InstallOutput InstallTransaction::start(const QString &archivePath, const Releas
 
     const QString serverAbs = locateServer(staged.stagingPath());
     if (serverAbs.isEmpty()) {
-        out.error = QObject::tr("No llama-server binary found in the release archive");
+        out.error = QCoreApplication::translate("gladllm::InstallTransaction", "No llama-server binary found in the release archive");
         return out;
     }
     const ProbeResult probe = probeInstalledBinary(serverAbs);
     if (!probe.ok) {
-        out.error = QObject::tr("Installed server failed the probe: %1").arg(probe.error);
+        out.error = QCoreApplication::translate("gladllm::InstallTransaction", "Installed server failed the probe: %1").arg(probe.error);
         return out;
     }
     if (probe.capabilities.belowMinimum) {
-        out.error = QObject::tr("This release is below the minimum supported build (%1)").arg(QLatin1String(ServerCapabilities::kMinimumSupportedBuild));
+        out.error = QCoreApplication::translate("gladllm::InstallTransaction", "This release is below the minimum supported build (%1)").arg(QLatin1String(ServerCapabilities::kMinimumSupportedBuild));
         return out;
     }
     QString build = probe.capabilities.build;

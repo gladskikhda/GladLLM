@@ -92,6 +92,13 @@ private slots:
             {"gladllm::SingleInstanceGuard",
              "Another %1 instance is already running; local server operations are disabled.",
              "Другой экземпляр %1 уже запущен; операции с локальным сервером отключены."},
+            {"gladllm::SingleInstanceGuard", "Cannot create instance lock file (permission denied): %1", "Не удалось создать файл блокировки экземпляра (нет прав доступа): %1"},
+            {"gladllm::ModelRegistry", "Model registry is locked by another %1 instance", "Реестр моделей заблокирован другим экземпляром %1"},
+            {"gladllm::ArchiveExtractor", "Archive is too large", "Архив слишком велик"},
+            {"gladllm::DownloadTask", "Only https download URLs are allowed", "Разрешены только https-ссылки для скачивания"},
+            {"gladllm::ReleaseCatalog", "No releases parsed", "Релизы не распознаны"},
+            {"gladllm::ModelPresetCatalog", "user preset catalog", "пользовательский каталог пресетов"},
+            {"gladllm::RuntimePaths", "Unable to create directory: %1", "Не удалось создать папку: %1"},
         };
 
         for (const Case &c : cases)

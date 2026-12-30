@@ -1,4 +1,5 @@
 #include "gladllm/LaunchProfile.h"
+#include <QCoreApplication>
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -99,7 +100,7 @@ bool parseParameter(const QJsonObject &obj, int fallbackOrder, const QString &wh
 {
     const QString name = obj.value(QLatin1String("name")).toString();
     if (name.isEmpty()) {
-        error = QObject::tr("%1 parameter has an empty name").arg(what);
+        error = QCoreApplication::translate("gladllm::LaunchProfile", "%1 parameter has an empty name").arg(what);
         return false;
     }
     out.name = name;
@@ -107,7 +108,7 @@ bool parseParameter(const QJsonObject &obj, int fallbackOrder, const QString &wh
     if (obj.contains(QLatin1String(kOrderKey))) {
         out.order = obj.value(QLatin1String(kOrderKey)).toInt();
         if (out.order <= 0) {
-            error = QObject::tr("%1 parameter %2 has an invalid order").arg(what, name);
+            error = QCoreApplication::translate("gladllm::LaunchProfile", "%1 parameter %2 has an invalid order").arg(what, name);
             return false;
         }
     } else {
@@ -129,7 +130,7 @@ bool parseParameter(const QJsonObject &obj, int fallbackOrder, const QString &wh
         out.value = QVariant(value.toString());
         break;
     default:
-        error = QObject::tr("%1 parameter %2 has an unsupported value").arg(what, name);
+        error = QCoreApplication::translate("gladllm::LaunchProfile", "%1 parameter %2 has an unsupported value").arg(what, name);
         return false;
     }
 
@@ -146,7 +147,7 @@ QList<LaunchParameter> LaunchProfile::parseParameters(const QJsonArray &array, Q
     int fallbackOrder = 1;
     for (const QJsonValue &value : array) {
         if (!value.isObject()) {
-            error = QObject::tr("%1 parameter is not an object").arg(what);
+            error = QCoreApplication::translate("gladllm::LaunchProfile", "%1 parameter is not an object").arg(what);
             return {};
         }
         LaunchParameter parameter;
@@ -154,7 +155,7 @@ QList<LaunchParameter> LaunchProfile::parseParameters(const QJsonArray &array, Q
             return {};
         fallbackOrder = parameter.order + 1;
         if (names.contains(parameter.name)) {
-            error = QObject::tr("%1 has a duplicate parameter: %2").arg(what, parameter.name);
+            error = QCoreApplication::translate("gladllm::LaunchProfile", "%1 has a duplicate parameter: %2").arg(what, parameter.name);
             return {};
         }
         names.insert(parameter.name);
@@ -165,7 +166,8 @@ QList<LaunchParameter> LaunchProfile::parseParameters(const QJsonArray &array, Q
 
 QList<LaunchParameter> LaunchProfile::parsePolicy(const QJsonObject &root, QString &error)
 {
-    return parseParameters(root.value(QLatin1String(kPolicyKey)).toObject().value(QLatin1String(kParametersKey)).toArray(), error, QObject::tr("Launch policy"));
+    return parseParameters(
+        root.value(QLatin1String(kPolicyKey)).toObject().value(QLatin1String(kParametersKey)).toArray(), error, QCoreApplication::translate("gladllm::LaunchProfile", "Launch policy"));
 }
 
 QList<LaunchProfile> LaunchProfile::parseFile(const QJsonObject &root, QString &error)
@@ -176,17 +178,17 @@ QList<LaunchProfile> LaunchProfile::parseFile(const QJsonObject &root, QString &
     QSet<QString> seen;
     for (const QJsonValue &entry : profiles) {
         if (!entry.isObject()) {
-            error = QObject::tr("Launch profile is not an object");
+            error = QCoreApplication::translate("gladllm::LaunchProfile", "Launch profile is not an object");
             return QList<LaunchProfile>();
         }
         const QJsonObject obj = entry.toObject();
         const QString id = obj.value(QLatin1String(kIdKey)).toString();
         if (id.isEmpty()) {
-            error = QObject::tr("Launch profile has an empty id");
+            error = QCoreApplication::translate("gladllm::LaunchProfile", "Launch profile has an empty id");
             return QList<LaunchProfile>();
         }
         if (seen.contains(id)) {
-            error = QObject::tr("Launch profile file has a duplicate profile: %1").arg(id);
+            error = QCoreApplication::translate("gladllm::LaunchProfile", "Launch profile file has a duplicate profile: %1").arg(id);
             return QList<LaunchProfile>();
         }
         seen.insert(id);
@@ -210,7 +212,8 @@ bool LaunchProfile::profileFromJson(const QJsonObject &obj, LaunchProfile &profi
     profile.backend = obj.value(QLatin1String(kBackendKey)).toString();
     profile.description = obj.value(QLatin1String(kDescriptionKey)).toString();
 
-    const QList<LaunchParameter> parameters = parseParameters(obj.value(QLatin1String(kParametersKey)).toArray(), error, QObject::tr("Launch profile %1").arg(profile.id));
+    const QList<LaunchParameter> parameters =
+        parseParameters(obj.value(QLatin1String(kParametersKey)).toArray(), error, QCoreApplication::translate("gladllm::LaunchProfile", "Launch profile %1").arg(profile.id));
     if (!error.isEmpty())
         return false;
     profile.parameters = parameters;

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -32,17 +33,17 @@ QString RuntimeLocator::runProbe(const QString &binaryPath, QStringList args, in
 
     const int spawnBudget = (std::min)(2500, timeoutMs);
     if (!proc.waitForStarted(spawnBudget)) {
-        error = QObject::tr("Failed to start the binary: %1").arg(proc.errorString());
+        error = QCoreApplication::translate("gladllm::RuntimeLocator", "Failed to start the binary: %1").arg(proc.errorString());
         return QString();
     }
     if (!proc.waitForFinished(timeoutMs)) {
         proc.kill();
         proc.waitForFinished(2000);
-        error = QObject::tr("Probe timed out after %1 ms").arg(timeoutMs);
+        error = QCoreApplication::translate("gladllm::RuntimeLocator", "Probe timed out after %1 ms").arg(timeoutMs);
         return QString();
     }
     if (proc.exitStatus() != QProcess::NormalExit) {
-        error = QObject::tr("Binary crashed during probe");
+        error = QCoreApplication::translate("gladllm::RuntimeLocator", "Binary crashed during probe");
         return QString();
     }
     const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
@@ -87,12 +88,12 @@ ProbeResult RuntimeLocator::probeImpl(const QString &binaryPath, int timeoutMs)
 {
     ProbeResult r;
     if (binaryPath.trimmed().isEmpty()) {
-        r.error = QObject::tr("No server binary selected");
+        r.error = QCoreApplication::translate("gladllm::RuntimeLocator", "No server binary selected");
         return r;
     }
     const QFileInfo fi(binaryPath);
     if (!fi.exists() || !fi.isFile()) {
-        r.error = QObject::tr("File not found: %1").arg(binaryPath);
+        r.error = QCoreApplication::translate("gladllm::RuntimeLocator", "File not found: %1").arg(binaryPath);
         return r;
     }
 
@@ -105,7 +106,7 @@ ProbeResult RuntimeLocator::probeImpl(const QString &binaryPath, int timeoutMs)
     if (remaining > 0) {
         helpText = runProbe(binaryPath, {QStringLiteral("--help")}, remaining, errHelp);
     } else {
-        errHelp = QObject::tr("skipped (probe budget exhausted)");
+        errHelp = QCoreApplication::translate("gladllm::RuntimeLocator", "skipped (probe budget exhausted)");
     }
 
     r.version = versionText;
@@ -114,14 +115,16 @@ ProbeResult RuntimeLocator::probeImpl(const QString &binaryPath, int timeoutMs)
 
     if (r.ok) {
         if (r.capabilities.belowMinimum) {
-            r.error = QObject::tr("Requires llama.cpp %1 or newer").arg(QLatin1String(ServerCapabilities::kMinimumSupportedBuild));
+            r.error = QCoreApplication::translate("gladllm::RuntimeLocator", "Requires llama.cpp %1 or newer").arg(QLatin1String(ServerCapabilities::kMinimumSupportedBuild));
         } else {
             r.error.clear();
         }
     } else {
-        const QString versionDetail = versionText.isEmpty() ? (errVersion.isEmpty() ? QObject::tr("no output") : errVersion) : QObject::tr("version ok");
-        const QString helpDetail = helpText.isEmpty() ? (errHelp.isEmpty() ? QObject::tr("no output") : errHelp) : QObject::tr("help ok");
-        r.error = QObject::tr("The binary did not answer (%1; %2)").arg(versionDetail, helpDetail);
+        const QString versionDetail = versionText.isEmpty() ? (errVersion.isEmpty() ? QCoreApplication::translate("gladllm::RuntimeLocator", "no output") : errVersion)
+                                                            : QCoreApplication::translate("gladllm::RuntimeLocator", "version ok");
+        const QString helpDetail = helpText.isEmpty() ? (errHelp.isEmpty() ? QCoreApplication::translate("gladllm::RuntimeLocator", "no output") : errHelp)
+                                                      : QCoreApplication::translate("gladllm::RuntimeLocator", "help ok");
+        r.error = QCoreApplication::translate("gladllm::RuntimeLocator", "The binary did not answer (%1; %2)").arg(versionDetail, helpDetail);
     }
     return r;
 }
@@ -201,7 +204,7 @@ bool RuntimeLocator::probeFromDiskCache(const QString &binaryPath, const QString
     out.version = caps.versionText;
     out.ok = caps.ok;
     if (caps.ok && caps.belowMinimum) {
-        out.error = QObject::tr("Requires llama.cpp %1 or newer").arg(QLatin1String(ServerCapabilities::kMinimumSupportedBuild));
+        out.error = QCoreApplication::translate("gladllm::RuntimeLocator", "Requires llama.cpp %1 or newer").arg(QLatin1String(ServerCapabilities::kMinimumSupportedBuild));
     } else {
         out.error.clear();
     }

@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
@@ -200,7 +201,7 @@ void DownloadTask::beginAttempt()
     m_error.clear();
 
     if (!QDir().mkpath(m_targetDir)) {
-        fail(QObject::tr("Unable to create target directory: %1").arg(m_targetDir));
+        fail(QCoreApplication::translate("gladllm::DownloadTask", "Unable to create target directory: %1").arg(m_targetDir));
         emit downloadFinished(false);
         return;
     }
@@ -241,7 +242,7 @@ void DownloadTask::beginAttempt()
     if (m_resumeExpectedTotal > 0 && m_resumeExpectedTotal > m_resumeBytes) {
         const qint64 remaining = m_resumeExpectedTotal - m_resumeBytes;
         if (m_freeBytesQuery(m_targetDir) < remaining) {
-            fail(QObject::tr("Not enough free space on the target volume"));
+            fail(QCoreApplication::translate("gladllm::DownloadTask", "Not enough free space on the target volume"));
             emit downloadFinished(false);
             return;
         }
@@ -266,7 +267,7 @@ void DownloadTask::beginAttempt()
     m_redirectCount = 0;
 
     if (!isAllowedUrl(m_effectiveUrl)) {
-        fail(QObject::tr("Only https download URLs are allowed"));
+        fail(QCoreApplication::translate("gladllm::DownloadTask", "Only https download URLs are allowed"));
         emit downloadFinished(false);
         return;
     }
@@ -278,7 +279,7 @@ void DownloadTask::beginAttempt()
 void DownloadTask::issueRequest()
 {
     if (!m_nam) {
-        fail(QObject::tr("No network manager"));
+        fail(QCoreApplication::translate("gladllm::DownloadTask", "No network manager"));
         emit downloadFinished(false);
         return;
     }
@@ -347,7 +348,7 @@ void DownloadTask::onMetadata(QNetworkReply *reply)
         if (total > 0)
             m_totalBytes = total;
         if (m_totalBytes <= 0) {
-            fail(QObject::tr("The server did not report the file size — the download was refused"));
+            fail(QCoreApplication::translate("gladllm::DownloadTask", "The server did not report the file size — the download was refused"));
             reply->abort();
             return;
         }
@@ -365,7 +366,7 @@ void DownloadTask::onMetadata(QNetworkReply *reply)
         if (!lengthKnown || contentLength <= 0) {
             // A chunked (or otherwise unbounded) answer fills the disk with no
             // limit; HF and GitHub always send the length.
-            fail(QObject::tr("The server did not report the file size — the download was refused"));
+            fail(QCoreApplication::translate("gladllm::DownloadTask", "The server did not report the file size — the download was refused"));
             reply->abort();
             return;
         }
@@ -378,14 +379,14 @@ void DownloadTask::onMetadata(QNetworkReply *reply)
         m_hash.reset();
         openForFresh();
     } else {
-        fail(QObject::tr("HTTP error %1").arg(status));
+        fail(QCoreApplication::translate("gladllm::DownloadTask", "HTTP error %1").arg(status));
         reply->abort();
         return;
     }
 
     if (m_totalBytes > 0 && m_receivedBytes < m_totalBytes) {
         if (m_freeBytesQuery(m_targetDir) < (m_totalBytes - m_receivedBytes)) {
-            fail(QObject::tr("Not enough free space on the target volume"));
+            fail(QCoreApplication::translate("gladllm::DownloadTask", "Not enough free space on the target volume"));
             reply->abort();
             return;
         }
@@ -399,7 +400,7 @@ void DownloadTask::openForFresh()
     closeFile();
     m_file.setFileName(m_partPath);
     if (!m_file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        fail(QObject::tr("Unable to open %1 for writing").arg(m_partPath));
+        fail(QCoreApplication::translate("gladllm::DownloadTask", "Unable to open %1 for writing").arg(m_partPath));
         return;
     }
     m_fileOpen = true;
@@ -410,7 +411,7 @@ void DownloadTask::openForAppend()
     closeFile();
     m_file.setFileName(m_partPath);
     if (!m_file.open(QIODevice::WriteOnly | QIODevice::Append)) {
-        fail(QObject::tr("Unable to open %1 for writing").arg(m_partPath));
+        fail(QCoreApplication::translate("gladllm::DownloadTask", "Unable to open %1 for writing").arg(m_partPath));
         return;
     }
     m_fileOpen = true;
@@ -444,7 +445,7 @@ void DownloadTask::onData(QNetworkReply *reply)
         return;
 
     if (m_file.write(chunk) != chunk.size()) {
-        fail(QObject::tr("Write error while downloading %1").arg(m_fileName));
+        fail(QCoreApplication::translate("gladllm::DownloadTask", "Write error while downloading %1").arg(m_fileName));
         reply->abort();
         return;
     }
@@ -533,7 +534,7 @@ void DownloadTask::onFinished(QNetworkReply *reply)
     // truncated archive must not be renamed into place as Completed.
     const bool closeFileResult = closeFile();
     if (!closeFileResult) {
-        m_error = QObject::tr("Unable to write %1").arg(m_fileName);
+        m_error = QCoreApplication::translate("gladllm::DownloadTask", "Unable to write %1").arg(m_fileName);
         setState(State::Failed);
         emit downloadFinished(false);
         return;
@@ -545,7 +546,7 @@ void DownloadTask::onFinished(QNetworkReply *reply)
 void DownloadTask::handleRedirect(const QUrl &target)
 {
     if (m_redirectCount >= 5) {
-        fail(QObject::tr("Too many redirects"));
+        fail(QCoreApplication::translate("gladllm::DownloadTask", "Too many redirects"));
         emit downloadFinished(false);
         return;
     }
@@ -553,7 +554,7 @@ void DownloadTask::handleRedirect(const QUrl &target)
 
     const QUrl next = m_effectiveUrl.resolved(target);
     if (!isAllowedUrl(next)) {
-        fail(QObject::tr("Refusing to follow a non-https redirect"));
+        fail(QCoreApplication::translate("gladllm::DownloadTask", "Refusing to follow a non-https redirect"));
         emit downloadFinished(false);
         return;
     }
@@ -598,7 +599,7 @@ void DownloadTask::verifySha256()
             if (m_partPath != partPath || m_state != State::Verifying)
                 return;  // cancelled or restarted meanwhile
             if (!result.second) {
-                finishVerification(false, QObject::tr("Unable to read %1").arg(m_fileName));
+                finishVerification(false, QCoreApplication::translate("gladllm::DownloadTask", "Unable to read %1").arg(m_fileName));
                 return;
             }
             finishVerification(QString::fromLatin1(result.first) == expected);
@@ -614,7 +615,7 @@ void DownloadTask::verifySha256()
     if (expected.isEmpty()) {
         // The caller may insist on a digest: a file nobody published a
         // checksum for is not accepted (ADR 212).
-        finishVerification(!m_request.requireSha256, QObject::tr("No sha256 digest was published for %1 — the download was refused.").arg(m_fileName));
+        finishVerification(!m_request.requireSha256, QCoreApplication::translate("gladllm::DownloadTask", "No sha256 digest was published for %1 — the download was refused.").arg(m_fileName));
         return;
     }
 
@@ -626,7 +627,7 @@ void DownloadTask::finishVerification(bool ok, const QString &readError)
     if (!ok) {
         QFile::remove(m_partPath);
         QFile::remove(m_metaPath);
-        m_error = readError.isEmpty() ? QObject::tr("Checksum mismatch for %1").arg(m_fileName) : readError;
+        m_error = readError.isEmpty() ? QCoreApplication::translate("gladllm::DownloadTask", "Checksum mismatch for %1").arg(m_fileName) : readError;
         setState(State::Failed);
         emit downloadFinished(false);
         return;
@@ -634,14 +635,14 @@ void DownloadTask::finishVerification(bool ok, const QString &readError)
 
     if (!QFile::rename(m_partPath, m_finalPath)) {
         if (!QFileInfo::exists(m_finalPath)) {
-            m_error = QObject::tr("Unable to finalize %1").arg(m_fileName);
+            m_error = QCoreApplication::translate("gladllm::DownloadTask", "Unable to finalize %1").arg(m_fileName);
             setState(State::Failed);
             emit downloadFinished(false);
             return;
         }
         QFile::remove(m_finalPath);
         if (!QFile::rename(m_partPath, m_finalPath)) {
-            m_error = QObject::tr("Unable to finalize %1").arg(m_fileName);
+            m_error = QCoreApplication::translate("gladllm::DownloadTask", "Unable to finalize %1").arg(m_fileName);
             setState(State::Failed);
             emit downloadFinished(false);
             return;
@@ -731,7 +732,7 @@ void DownloadTask::abortDownload()
         m_reply->abort();
     } else {
         closeFile();
-        m_error = QObject::tr("Download interrupted");
+        m_error = QCoreApplication::translate("gladllm::DownloadTask", "Download interrupted");
         setState(State::Failed);
         emit downloadFinished(false);
     }

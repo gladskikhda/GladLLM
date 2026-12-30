@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -66,7 +67,7 @@ bool LlamaServerProcess::parseModelsResponse(const QByteArray &body, QJsonArray 
     }
     if (!doc.object().contains(QStringLiteral("data"))) {
         if (error)
-            *error = QObject::tr("the response has no \"data\" member");
+            *error = QCoreApplication::translate("gladllm::LlamaServerProcess", "the response has no \"data\" member");
         return false;
     }
     models = doc.object().value(QStringLiteral("data")).toArray();
@@ -136,7 +137,7 @@ void LlamaServerProcess::setOptions(const Options &opts)
 QString LlamaServerProcess::start()
 {
     if (m_process.state() != QProcess::NotRunning)
-        return QObject::tr("Server is already running");
+        return QCoreApplication::translate("gladllm::LlamaServerProcess", "Server is already running");
 
     m_stopRequested = false;
     spawn();
@@ -157,7 +158,7 @@ void LlamaServerProcess::spawn()
     else
         m_port = m_opts.port;
     if (m_port <= 0) {
-        markFailed(QObject::tr("Unable to allocate a free loopback port"));
+        markFailed(QCoreApplication::translate("gladllm::LlamaServerProcess", "Unable to allocate a free loopback port"));
         return;
     }
     QUrl url;
@@ -170,7 +171,7 @@ void LlamaServerProcess::spawn()
     m_attemptsTotal++;
     m_loadPercent = -1;
     setState(RuntimeState::Starting);
-    setStatus(QObject::tr("Starting server (attempt %1)").arg(m_attemptsTotal));
+    setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Starting server (attempt %1)").arg(m_attemptsTotal));
 
     if (m_opts.stopOnExit) {
         ProcessGuard::install(m_process);
@@ -236,7 +237,7 @@ void LlamaServerProcess::armHealthPolling()
             if (m_state != RuntimeState::Starting)
                 return;
             if (m_elapsed.elapsed() > m_opts.startupTimeoutMs) {
-                markFailed(QObject::tr("Server did not answer /health within %1 ms").arg(m_opts.startupTimeoutMs));
+                markFailed(QCoreApplication::translate("gladllm::LlamaServerProcess", "Server did not answer /health within %1 ms").arg(m_opts.startupTimeoutMs));
                 return;
             }
             if (m_healthInFlight)
@@ -376,12 +377,12 @@ void LlamaServerProcess::classifyLine(const QString &line)
     const int pct = parseLoadPercent(line);
     if (pct >= 0) {
         m_loadPercent = pct;
-        setStatus(QObject::tr("Loading model… %1%").arg(pct));
+        setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Loading model… %1%").arg(pct));
         emit loadProgressChanged();
         return;
     }
     if (line.contains(QStringLiteral("llama_new_context_with_model"))) {
-        setStatus(QObject::tr("Preparing context…"));
+        setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Preparing context…"));
         return;
     }
 }
@@ -433,12 +434,12 @@ void LlamaServerProcess::onProcessFinished(int /*exitCode*/, QProcess::ExitStatu
 
     if (m_stopRequested) {
         setState(RuntimeState::Stopped);
-        setStatus(QObject::tr("Stopped"));
+        setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Stopped"));
         return;
     }
 
     if (m_lastError.isEmpty())
-        m_lastError = QObject::tr("Server process exited unexpectedly");
+        m_lastError = QCoreApplication::translate("gladllm::LlamaServerProcess", "Server process exited unexpectedly");
     setStatus(m_lastError);
 
     const bool restartEligible = m_opts.autoRestart && !m_stopRequested && m_state != RuntimeState::Failed;
@@ -455,7 +456,7 @@ void LlamaServerProcess::onProcessFinished(int /*exitCode*/, QProcess::ExitStatu
 
     if (restartEligible && remaining > 0) {
         m_restartWindowCount++;
-        setStatus(QObject::tr("Server crashed — restarting…"));
+        setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Server crashed — restarting…"));
         setState(RuntimeState::Starting);
         m_restartTimer.setSingleShot(true);
         m_restartTimer.disconnect(this);
@@ -468,7 +469,7 @@ void LlamaServerProcess::onProcessFinished(int /*exitCode*/, QProcess::ExitStatu
         return;
     }
     if (restartEligible) {
-        setStatus(QObject::tr("Auto-restart limit reached; giving up"));
+        setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Auto-restart limit reached; giving up"));
         emit statusMessageChanged();
     }
 }
@@ -482,12 +483,12 @@ void LlamaServerProcess::stop(unsigned graceMs)
 
     if (m_process.state() == QProcess::NotRunning) {
         setState(RuntimeState::Stopped);
-        setStatus(QObject::tr("Stopped"));
+        setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Stopped"));
         clearOwnerJson();
         return;
     }
     setState(RuntimeState::Stopping);
-    setStatus(QObject::tr("Stopping…"));
+    setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Stopping…"));
     m_process.terminate();
     if (!m_killTimer) {
         m_killTimer = new QTimer(this);
@@ -522,7 +523,7 @@ void LlamaServerProcess::shutdownSync(unsigned baseTimeoutMs)
     }
     clearOwnerJson();
     setState(RuntimeState::Stopped);
-    setStatus(QObject::tr("Stopped"));
+    setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Stopped"));
 }
 
 void LlamaServerProcess::retranslate()
@@ -530,15 +531,15 @@ void LlamaServerProcess::retranslate()
     switch (m_state) {
     case RuntimeState::Starting:
         if (m_loadPercent >= 0)
-            setStatus(QObject::tr("Loading model… %1%").arg(m_loadPercent));
+            setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Loading model… %1%").arg(m_loadPercent));
         else
-            setStatus(QObject::tr("Starting server (attempt %1)").arg(m_attemptsTotal));
+            setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Starting server (attempt %1)").arg(m_attemptsTotal));
         break;
     case RuntimeState::Stopping:
-        setStatus(QObject::tr("Stopping…"));
+        setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Stopping…"));
         break;
     case RuntimeState::Stopped:
-        setStatus(QObject::tr("Stopped"));
+        setStatus(QCoreApplication::translate("gladllm::LlamaServerProcess", "Stopped"));
         break;
     case RuntimeState::NotConfigured:
     case RuntimeState::Ready:

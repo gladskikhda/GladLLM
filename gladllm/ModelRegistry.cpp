@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -243,7 +244,7 @@ ModelRegistry::load(const TaskRegistry &tasks, const QString &modelsDir, bool &r
     QLockFile lock(lockPathFor(modelsDir));
     lock.setStaleLockTime(30 * 1000);
     if (diskAvailable && !lock.tryLock(5000)) {
-        error = QObject::tr("Model registry is locked by another %1 instance").arg(applicationName());
+        error = QCoreApplication::translate("gladllm::ModelRegistry", "Model registry is locked by another %1 instance").arg(applicationName());
         return {};
     }
 
@@ -261,14 +262,14 @@ ModelRegistry::load(const TaskRegistry &tasks, const QString &modelsDir, bool &r
         indexExists = f.exists();
         if (indexExists) {
             if (!f.open(QIODevice::ReadOnly)) {
-                error = QObject::tr("Unable to read model registry: %1").arg(f.errorString());
+                error = QCoreApplication::translate("gladllm::ModelRegistry", "Unable to read model registry: %1").arg(f.errorString());
             } else {
                 QJsonParseError perr;
                 const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
                 if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
-                    error = QObject::tr("Model index is corrupt; rescanning models directory");
+                    error = QCoreApplication::translate("gladllm::ModelRegistry", "Model index is corrupt; rescanning models directory");
                 } else if (doc.object().value(QStringLiteral("schemaVersion")).toInt(-1) != kSchemaVersion) {
-                    error = QObject::tr("Model index version mismatch; rescanning");
+                    error = QCoreApplication::translate("gladllm::ModelRegistry", "Model index version mismatch; rescanning");
                 } else {
                     index = entriesFromIndex(tasks, doc.object());
                 }
@@ -303,7 +304,7 @@ bool ModelRegistry::save(const TaskRegistry &tasks, const QString &modelsDir, co
     QLockFile lock(lockPathFor(modelsDir));
     lock.setStaleLockTime(30 * 1000);
     if (!lock.tryLock(5000)) {
-        error = QObject::tr("Model registry is locked by another %1 instance").arg(applicationName());
+        error = QCoreApplication::translate("gladllm::ModelRegistry", "Model registry is locked by another %1 instance").arg(applicationName());
         return false;
     }
     return writeIndex(tasks, modelsDir, entries, error);
@@ -317,7 +318,7 @@ bool ModelRegistry::update(
     QLockFile lock(lockPathFor(modelsDir));
     lock.setStaleLockTime(30 * 1000);
     if (!lock.tryLock(5000)) {
-        error = QObject::tr("Model registry is locked by another %1 instance").arg(applicationName());
+        error = QCoreApplication::translate("gladllm::ModelRegistry", "Model registry is locked by another %1 instance").arg(applicationName());
         return false;
     }
 
@@ -346,17 +347,17 @@ QList<ModelEntry> ModelRegistry::readIndex(const TaskRegistry &tasks, const QStr
     QList<ModelEntry> out;
     QFile f(indexPathFor(modelsDir));
     if (!f.open(QIODevice::ReadOnly)) {
-        error = QObject::tr("Unable to read model registry: %1").arg(f.errorString());
+        error = QCoreApplication::translate("gladllm::ModelRegistry", "Unable to read model registry: %1").arg(f.errorString());
         return out;
     }
     QJsonParseError perr;
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
     if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
-        error = QObject::tr("Model index is corrupt");
+        error = QCoreApplication::translate("gladllm::ModelRegistry", "Model index is corrupt");
         return out;
     }
     if (doc.object().value(QStringLiteral("schemaVersion")).toInt(-1) != kSchemaVersion) {
-        error = QObject::tr("Model index version mismatch");
+        error = QCoreApplication::translate("gladllm::ModelRegistry", "Model index version mismatch");
         return out;
     }
     return entriesFromIndex(tasks, doc.object());
@@ -374,12 +375,12 @@ bool ModelRegistry::writeIndex(const TaskRegistry &tasks, const QString &modelsD
     QSaveFile f(indexPathFor(modelsDir));
     f.setDirectWriteFallback(true);
     if (!f.open(QIODevice::WriteOnly)) {
-        error = QObject::tr("Unable to open model index for writing: %1").arg(f.errorString());
+        error = QCoreApplication::translate("gladllm::ModelRegistry", "Unable to open model index for writing: %1").arg(f.errorString());
         return false;
     }
     f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     if (!f.commit()) {
-        error = QObject::tr("Unable to commit model index: %1").arg(f.errorString());
+        error = QCoreApplication::translate("gladllm::ModelRegistry", "Unable to commit model index: %1").arg(f.errorString());
         return false;
     }
     return true;
@@ -460,14 +461,14 @@ QList<ModelEntry> ModelRegistry::scanModelsDir(const QString &modelsDir, const K
 QString ModelRegistry::outsideModelsDirError(const QString &path, const QString &modelsDir)
 {
     if (path.isEmpty() || !isSubpathOf(resolvablePath(path), resolvablePath(modelsDir)))
-        return QObject::tr("This model file lies outside the models directory and cannot be removed.");
+        return QCoreApplication::translate("gladllm::ModelRegistry", "This model file lies outside the models directory and cannot be removed.");
     return QString();
 }
 
 QString ModelRegistry::removalError(const ModelEntry &e, const QString &modelsDir, bool active, bool runtimeReady)
 {
     if (e.origin != ModelOrigin::Managed)
-        return QObject::tr("This model is external and can only be hidden from the list, not deleted");
+        return QCoreApplication::translate("gladllm::ModelRegistry", "This model is external and can only be hidden from the list, not deleted");
     const QString outside = outsideModelsDirError(e.modelPath, modelsDir);
     if (!outside.isEmpty())
         return outside;
@@ -479,7 +480,7 @@ QString ModelRegistry::removalError(const ModelEntry &e, const QString &modelsDi
     // The scan records subdirectories only, so an entry claiming the models
     // root itself is planted and removing it would take index.json down.
     if (resolvablePath(entryDir) == resolvablePath(modelsDir))
-        return QObject::tr("This model directory is the models directory itself and cannot be removed.");
+        return QCoreApplication::translate("gladllm::ModelRegistry", "This model directory is the models directory itself and cannot be removed.");
     QStringList paths = {entryDir, e.mmprojPath, e.draftPath};
     paths.append(e.parts);
     for (const QString &path : std::as_const(paths)) {
@@ -490,7 +491,7 @@ QString ModelRegistry::removalError(const ModelEntry &e, const QString &modelsDi
             return error;
     }
     if (active && runtimeReady)
-        return QObject::tr("This model is in use. Stop the server before removing it.");
+        return QCoreApplication::translate("gladllm::ModelRegistry", "This model is in use. Stop the server before removing it.");
     return QString();
 }
 

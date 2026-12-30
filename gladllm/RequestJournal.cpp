@@ -43,8 +43,8 @@ QString truncateExcerpt(QString text)
 
 RequestJournal &RequestJournal::instance()
 {
-    static RequestJournal journal;
-    return journal;
+    static RequestJournal *const journal = new RequestJournal();
+    return *journal;
 }
 
 void RequestJournal::record(const Record &record)

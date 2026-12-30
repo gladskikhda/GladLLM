@@ -35,6 +35,7 @@ private slots:
     void secondHostIsLockedOutUntilFirstShutsDown();
     void disabledGuardAllowsMultipleHosts();
     void wiresSecretProviderRetranslateAndIdempotentShutdown();
+    void singleInstanceGuardReportsSpecificErrorKinds();
 };
 
 void TestRuntimeHost::secondHostIsLockedOutUntilFirstShutsDown()
@@ -107,6 +108,30 @@ void TestRuntimeHost::wiresSecretProviderRetranslateAndIdempotentShutdown()
     host.retranslate();
     host.shutdown();
     host.shutdown();
+}
+
+void TestRuntimeHost::singleInstanceGuardReportsSpecificErrorKinds()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString lockPath = temp.filePath(QStringLiteral("instance.lock"));
+    gladllm::SingleInstanceGuard first(lockPath);
+    QString err;
+    QVERIFY(first.tryAcquire(err));
+    QVERIFY(first.holdsLock());
+    QCOMPARE(first.lastError(), gladllm::SingleInstanceGuard::Error::None);
+
+    gladllm::SingleInstanceGuard second(lockPath);
+    QVERIFY(!second.tryAcquire(err));
+    QCOMPARE(second.lastError(), gladllm::SingleInstanceGuard::Error::AlreadyRunning);
+    QVERIFY(!err.isEmpty());
+    QCOMPARE(second.lastErrorMessage(), err);
+
+    gladllm::SingleInstanceGuard missingParent(temp.filePath(QStringLiteral("no-such-dir/sub/instance.lock")));
+    QVERIFY(!missingParent.tryAcquire(err));
+    QVERIFY(missingParent.lastError() == gladllm::SingleInstanceGuard::Error::Unknown || missingParent.lastError() == gladllm::SingleInstanceGuard::Error::PermissionDenied);
+    QVERIFY(!err.isEmpty());
+    QVERIFY(!err.contains(QStringLiteral("already running")));
 }
 
 QTEST_MAIN(TestRuntimeHost)

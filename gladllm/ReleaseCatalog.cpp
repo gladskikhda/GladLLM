@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -76,9 +77,10 @@ HttpClient::Response catalogGet(QNetworkAccessManager *nam, const QUrl &url, con
 QString responseFailure(const HttpClient::Response &response)
 {
     if (response.timedOut)
-        return QObject::tr("Timed out fetching release list");
+        return QCoreApplication::translate("gladllm::ReleaseCatalog", "Timed out fetching release list");
     if (response.status != 200)
-        return response.status > 0 ? QObject::tr("GitHub API returned HTTP %1").arg(response.status) : QObject::tr("GitHub request failed: %1").arg(response.error);
+        return response.status > 0 ? QCoreApplication::translate("gladllm::ReleaseCatalog", "GitHub API returned HTTP %1").arg(response.status)
+                                   : QCoreApplication::translate("gladllm::ReleaseCatalog", "GitHub request failed: %1").arg(response.error);
     return QString();
 }
 
@@ -89,7 +91,7 @@ ReleaseInfo parseSingleRelease(const QByteArray &payload, QJsonObject *raw, QStr
     QJsonParseError perr;
     const QJsonDocument doc = QJsonDocument::fromJson(payload, &perr);
     if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
-        reason = QObject::tr("Malformed release list from GitHub");
+        reason = QCoreApplication::translate("gladllm::ReleaseCatalog", "Malformed release list from GitHub");
         return {};
     }
     if (raw)
@@ -99,7 +101,7 @@ ReleaseInfo parseSingleRelease(const QByteArray &payload, QJsonObject *raw, QStr
     QString parseError;
     const QList<ReleaseInfo> parsed = ReleaseCatalog::parseReleasesJson(items, parseError);
     if (parsed.isEmpty()) {
-        reason = parseError.isEmpty() ? QObject::tr("No releases parsed") : parseError;
+        reason = parseError.isEmpty() ? QCoreApplication::translate("gladllm::ReleaseCatalog", "No releases parsed") : parseError;
         return {};
     }
     return parsed.first();
@@ -261,7 +263,7 @@ QList<ReleaseInfo> ReleaseCatalog::parseReleasesJson(const QJsonArray &items, QS
         releases.append(r);
     }
     if (releases.isEmpty() && !items.isEmpty())
-        error = QObject::tr("The GitHub releases response contained no releases");
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "The GitHub releases response contained no releases");
     return releases;
 }
 
@@ -269,24 +271,24 @@ QList<ReleaseInfo> ReleaseCatalog::readCacheFile(const QString &cacheDir, const 
 {
     const QString path = QDir(cacheDir).filePath(QStringLiteral("releases.json"));
     if (!QFileInfo::exists(path)) {
-        error = QObject::tr("No cached releases yet");
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "No cached releases yet");
         return QList<ReleaseInfo>();
     }
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) {
-        error = QObject::tr("Unable to read cached releases");
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "Unable to read cached releases");
         return QList<ReleaseInfo>();
     }
     QJsonParseError perr;
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
     if (perr.error != QJsonParseError::NoError || !(doc.isArray() || doc.isObject())) {
-        error = QObject::tr("Cached releases are malformed");
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "Cached releases are malformed");
         return QList<ReleaseInfo>();
     }
     QString cachedFrom;
     const QJsonArray arr = cachedReleasesArray(doc, &cachedFrom);
     if (cachedFrom != sourceUrl || arr.isEmpty()) {
-        error = QObject::tr("No cached releases yet");
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "No cached releases yet");
         return QList<ReleaseInfo>();
     }
     if (cachedBuild) {
@@ -302,12 +304,12 @@ QList<ReleaseInfo> ReleaseCatalog::loadCache(const QString &cacheDir, const QStr
     const QString path = QDir(cacheDir).filePath(QStringLiteral("releases.json"));
     QFileInfo fi(path);
     if (!fi.exists()) {
-        error = QObject::tr("No cached releases yet");
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "No cached releases yet");
         return QList<ReleaseInfo>();
     }
     cachedAt = fi.lastModified();
     if (cachedAt.isValid() && cachedAt.msecsTo(QDateTime::currentDateTimeUtc()) > kCacheTtlMs) {
-        error = QObject::tr("Cached release list is stale");
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "Cached release list is stale");
         return QList<ReleaseInfo>();
     }
     const QList<ReleaseInfo> list = readCacheFile(cacheDir, sourceUrl, error, &cachedBuild);
@@ -342,7 +344,7 @@ QList<ReleaseInfo> ReleaseCatalog::fetchReleasesLocal(QNetworkAccessManager *nam
         fromCache = readCacheFile(cacheDir, requestUrl, cacheErr, &cachedBuild);
 
     if (!nam) {
-        error = QObject::tr("No network client available");
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "No network client available");
         return QList<ReleaseInfo>();
     }
 
@@ -359,7 +361,7 @@ QList<ReleaseInfo> ReleaseCatalog::fetchReleasesLocal(QNetworkAccessManager *nam
     const auto failWithCache = [&fromCache, &betaOnly]() { return betaOnly(fromCache); };
 
     if (response.timedOut) {
-        error = QObject::tr("Timed out fetching release list");
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "Timed out fetching release list");
         return failWithCache();
     }
 
@@ -371,27 +373,28 @@ QList<ReleaseInfo> ReleaseCatalog::fetchReleasesLocal(QNetworkAccessManager *nam
     const QString transportError = response.error;
 
     if (status == 403) {
-        QString when = QObject::tr("soon");
+        QString when = QCoreApplication::translate("gladllm::ReleaseCatalog", "soon");
         if (resetEpoch > 0) {
             when = QDateTime::fromSecsSinceEpoch(resetEpoch).toLocalTime().toString(Qt::ISODate);
         }
-        error = QObject::tr("GitHub rate limit reached; retry around %1").arg(when);
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "GitHub rate limit reached; retry around %1").arg(when);
         return failWithCache();
     }
     if (status != 200) {
-        error = status > 0 ? QObject::tr("GitHub API returned HTTP %1").arg(status) : QObject::tr("GitHub request failed: %1").arg(transportError);
+        error = status > 0 ? QCoreApplication::translate("gladllm::ReleaseCatalog", "GitHub API returned HTTP %1").arg(status)
+                           : QCoreApplication::translate("gladllm::ReleaseCatalog", "GitHub request failed: %1").arg(transportError);
         return failWithCache();
     }
 
     QJsonParseError perr;
     const QJsonDocument doc = QJsonDocument::fromJson(payload, &perr);
     if (perr.error != QJsonParseError::NoError || !doc.isArray()) {
-        error = QObject::tr("Malformed release list from GitHub");
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "Malformed release list from GitHub");
         return failWithCache();
     }
     const QList<ReleaseInfo> parsed = betaOnly(parseReleasesJson(doc.array(), error));
     if (parsed.isEmpty() && error.isEmpty())
-        error = QObject::tr("No releases parsed");
+        error = QCoreApplication::translate("gladllm::ReleaseCatalog", "No releases parsed");
 
     QDir().mkpath(cacheDir);
     QSaveFile sf(QDir(cacheDir).filePath(QStringLiteral("releases.json")));
@@ -471,7 +474,7 @@ ReleaseFetch ReleaseCatalog::fetchStableReleaseLocal(QNetworkAccessManager *nam,
 
     const QString pointerUrl = nightlyPointerUrl(latest);
     if (pointerUrl.isEmpty())
-        return hardFail(QObject::tr("The stable release does not point at a build"));
+        return hardFail(QCoreApplication::translate("gladllm::ReleaseCatalog", "The stable release does not point at a build"));
 
     const HttpClient::Response pointerResp = catalogGet(nam, QUrl(pointerUrl), options);
     reason = responseFailure(pointerResp);
@@ -479,7 +482,7 @@ ReleaseFetch ReleaseCatalog::fetchStableReleaseLocal(QNetworkAccessManager *nam,
         return hardFail(reason);
     const QString pointerTag = parseNightlyTag(QString::fromUtf8(pointerResp.body));
     if (pointerTag.isEmpty())
-        return hardFail(QObject::tr("The stable release does not point at a build"));
+        return hardFail(QCoreApplication::translate("gladllm::ReleaseCatalog", "The stable release does not point at a build"));
 
     QJsonObject resolvedRaw;
     const HttpClient::Response tagResp = catalogGet(nam, QUrl(base + QLatin1String("/releases/tags/") + pointerTag), options);
@@ -513,16 +516,16 @@ PlatformInfo ReleaseCatalog::detectPlatform()
         const HardwareReport hardware = HardwareInfo::detect();
         info.backend = HardwareInfo::recommendedBackendFor(info.osTag, hardware.adapters);
         if (info.backend == QLatin1String("cuda"))
-            info.backendReason = QObject::tr("NVIDIA GPU detected (%1): CUDA backend recommended").arg(hardware.adapters.first().name);
+            info.backendReason = QCoreApplication::translate("gladllm::ReleaseCatalog", "NVIDIA GPU detected (%1): CUDA backend recommended").arg(hardware.adapters.first().name);
         else if (info.backend == QLatin1String("vulkan"))
-            info.backendReason = QObject::tr("GPU detected (%1): Vulkan backend recommended").arg(hardware.adapters.first().name);
+            info.backendReason = QCoreApplication::translate("gladllm::ReleaseCatalog", "GPU detected (%1): Vulkan backend recommended").arg(hardware.adapters.first().name);
         else
-            info.backendReason = QObject::tr("No GPU detected: CPU backend");
+            info.backendReason = QCoreApplication::translate("gladllm::ReleaseCatalog", "No GPU detected: CPU backend");
     } else if (kernel.contains(QLatin1String("mac")) || kernel.contains(QLatin1String("darwin"))) {
         info.os = PlatformOs::macOS;
         info.osTag = QStringLiteral("macos");
         info.backend = defaultBackendFor(info.osTag, info.arch);
-        info.backendReason = QObject::tr("Metal backend recommended on Apple silicon; fall back to CPU on Intel");
+        info.backendReason = QCoreApplication::translate("gladllm::ReleaseCatalog", "Metal backend recommended on Apple silicon; fall back to CPU on Intel");
     } else {
         info.os = PlatformOs::Linux;
         info.osTag = QStringLiteral("linux");

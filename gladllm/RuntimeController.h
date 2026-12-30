@@ -122,7 +122,7 @@ public:
     void ensureConnectionReady(const QString &task, const std::function<void(const ResolvedConnection &)> &onResolved);
     void ensureConnectionReady(QObject *context, const QString &task, const std::function<void(const ResolvedConnection &)> &onResolved);
     void cancelPendingStart();
-    void setSingleInstanceHeld(bool held);
+    void setSingleInstanceHeld(bool held, const QString &reason = QString());
     void bindSingleInstanceGuard(SingleInstanceGuard *guard);
     Q_INVOKABLE void refreshSingleInstanceLock();
     void scanForOrphanedServer();
