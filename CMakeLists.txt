@@ -93,6 +93,8 @@ qt_add_library(gladllm STATIC
     gladllm/ModelCatalog.h
     gladllm/ModelCatalog.cpp
     gladllm/ModelDescriptor.h
+    gladllm/ModelDescriptorJson.h
+    gladllm/ModelDescriptorJson.cpp
     gladllm/ModelInstaller.h
     gladllm/ModelInstaller.cpp
     gladllm/ModelInstallTransaction.h

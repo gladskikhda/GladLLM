@@ -23,37 +23,37 @@ public:
     virtual void setRuntimeBackend(const QString &backend) = 0;
     virtual QString installedBuild() const = 0;
     virtual void setInstalledBuild(const QString &build) = 0;
-    virtual QString runtimeChannel() const = 0;
-    virtual void setRuntimeChannel(const QString &channel) = 0;
-    virtual QString installedTag() const = 0;
-    virtual void setInstalledTag(const QString &tag) = 0;
+    virtual QString runtimeChannel() const { return QStringLiteral("stable"); }
+    virtual void setRuntimeChannel(const QString &) {}
+    virtual QString installedTag() const { return {}; }
+    virtual void setInstalledTag(const QString &) {}
 
     virtual QString launchProfileId() const = 0;
     virtual void setLaunchProfileId(const QString &id) = 0;
-    virtual QString launchHost() const = 0;
-    virtual int launchPort() const = 0;
-    virtual int startupTimeoutMs() const = 0;
-    virtual bool autoStart() const = 0;
-    virtual bool startOnDemand() const = 0;
-    virtual bool stopOnExit() const = 0;
-    virtual bool autoRestart() const = 0;
-    virtual bool allowNonLoopback() const = 0;
+    virtual QString launchHost() const { return QStringLiteral("127.0.0.1"); }
+    virtual int launchPort() const { return 0; }
+    virtual int startupTimeoutMs() const { return 180000; }
+    virtual bool autoStart() const { return false; }
+    virtual bool startOnDemand() const { return true; }
+    virtual bool stopOnExit() const { return true; }
+    virtual bool autoRestart() const { return true; }
+    virtual bool allowNonLoopback() const { return false; }
 
-    virtual int connectionTimeoutMs() const = 0;
-    virtual int responseTimeoutMs() const = 0;
+    virtual int connectionTimeoutMs() const { return 5000; }
+    virtual int responseTimeoutMs() const { return 600000; }
 
     virtual QStringList managedTasks() const = 0;
     virtual bool isManagedTask(const QString &task) const = 0;
-    virtual QString modelRecipeId() const = 0;
+    virtual QString modelRecipeId() const { return {}; }
     virtual QString modelIdForTask(const QString &task) const = 0;
     virtual QString modelNameForTask(const QString &task) const = 0;
     virtual QString baseUrlForTask(const QString &task) const = 0;
     virtual QString modelPathForTask(const QString &task) const = 0;
     virtual void setModelPathForTask(const QString &task, const QString &path) = 0;
-    virtual QString projectorPathForTask(const QString &task) const = 0;
-    virtual void setProjectorPathForTask(const QString &task, const QString &path) = 0;
-    virtual QString draftPathForTask(const QString &task) const = 0;
-    virtual void setDraftPathForTask(const QString &task, const QString &path) = 0;
+    virtual QString projectorPathForTask(const QString &) const { return {}; }
+    virtual void setProjectorPathForTask(const QString &, const QString &) {}
+    virtual QString draftPathForTask(const QString &) const { return {}; }
+    virtual void setDraftPathForTask(const QString &, const QString &) {}
 
     virtual QString selectedQuant(const QString &modelId) const = 0;
     virtual void setSelectedQuant(const QString &modelId, const QString &quantId) = 0;
