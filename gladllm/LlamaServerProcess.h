@@ -104,6 +104,7 @@ private:
     QNetworkAccessManager *m_net = nullptr;
     QTimer *m_healthTimer = nullptr;
     QTimer *m_killTimer = nullptr;
+    QTimer m_restartTimer;
     bool m_modelsProbeInFlight = false;
 
     QFile m_logFile;

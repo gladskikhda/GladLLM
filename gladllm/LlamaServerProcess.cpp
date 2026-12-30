@@ -145,6 +145,10 @@ QString LlamaServerProcess::start()
 
 void LlamaServerProcess::spawn()
 {
+    m_restartTimer.stop();
+    if (m_process.state() != QProcess::NotRunning)
+        return;
+    m_lastError.clear();
     m_modelsProbeInFlight = false;
     m_healthInFlight = false;
     m_authToken = generateToken();
@@ -167,7 +171,15 @@ void LlamaServerProcess::spawn()
     setState(RuntimeState::Starting);
     setStatus(QObject::tr("Starting server (attempt %1)").arg(m_attemptsTotal));
 
-    ProcessGuard::install(m_process);
+    if (m_opts.stopOnExit) {
+        ProcessGuard::install(m_process);
+    } else {
+#ifdef Q_OS_LINUX
+        m_process.setChildProcessModifier({});
+#endif
+    }
+    if (!m_opts.logFile.isEmpty())
+        QDir().mkpath(QFileInfo(m_opts.logFile).absolutePath());
     if (!m_opts.stopOnExit) {
         // A server meant to outlive the app cannot hold our stdout pipe: once
         // the app dies, the write end closes and the next log line would kill
@@ -191,7 +203,6 @@ void LlamaServerProcess::spawn()
         m_process.setWorkingDirectory(m_opts.workingDirectory);
 
     m_lineBuffer.clear();
-    ProcessGuard::install(m_process);
     m_process.start(QIODevice::ReadOnly);
 }
 
@@ -199,7 +210,8 @@ void LlamaServerProcess::spawn()
 // parent attachments, the owner record and the health polling start here.
 void LlamaServerProcess::onProcessStarted()
 {
-    ProcessGuard::attachParent(m_process);
+    if (m_opts.stopOnExit)
+        ProcessGuard::attachParent(m_process);
 
     if (!m_opts.logFile.isEmpty())
         QDir().mkpath(QFileInfo(m_opts.logFile).absolutePath());
@@ -441,11 +453,14 @@ void LlamaServerProcess::onProcessFinished(int /*exitCode*/, QProcess::ExitStatu
         m_restartWindowCount++;
         setStatus(QObject::tr("Server crashed — restarting…"));
         setState(RuntimeState::Starting);
-        QTimer::singleShot(kRestartDelayMs, this, [this]() {
+        m_restartTimer.setSingleShot(true);
+        m_restartTimer.disconnect(this);
+        connect(&m_restartTimer, &QTimer::timeout, this, [this]() {
             if (m_stopRequested)
                 return;
             spawn();
         });
+        m_restartTimer.start(kRestartDelayMs);
         return;
     }
     if (restartEligible) {
@@ -457,6 +472,7 @@ void LlamaServerProcess::onProcessFinished(int /*exitCode*/, QProcess::ExitStatu
 void LlamaServerProcess::stop(unsigned graceMs)
 {
     m_stopRequested = true;
+    m_restartTimer.stop();
     if (m_healthTimer)
         m_healthTimer->stop();
 
@@ -483,6 +499,7 @@ void LlamaServerProcess::stop(unsigned graceMs)
 void LlamaServerProcess::shutdownSync(unsigned baseTimeoutMs)
 {
     m_stopRequested = true;
+    m_restartTimer.stop();
     if (m_healthTimer)
         m_healthTimer->stop();
     if (m_killTimer)

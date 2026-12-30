@@ -2302,6 +2302,36 @@ private slots:
         const QString err = runtime.terminateOrphan();
         QVERIFY2(err.contains(QStringLiteral("owns the runtime")), qPrintable(err));
     }
+
+    void stopServerCancelsInFlightStartProbe()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString modelPath = dir.filePath(QStringLiteral("model-Q4_K_M.gguf"));
+        QFile model(modelPath);
+        QVERIFY(model.open(QIODevice::WriteOnly));
+        model.write("x");
+        model.close();
+
+        ControllerSettings store;
+        store.setConnectionMode(QStringLiteral("managed"));
+        store.setServerPath(QString::fromUtf8(GLADLLM_MOCK_SERVER));
+        store.setLayoutLaunchModelPath(modelPath);
+        store.setRuntimeRootDir(dir.filePath(QStringLiteral("runtime")));
+        store.setRuntimeModelsDir(dir.filePath(QStringLiteral("models")));
+        store.setStartupTimeoutMs(10000);
+
+        TestLaunchProfiles launchProfiles(store, writeTestLaunchCatalog(dir));
+        TestController runtime(store, launchProfiles);
+
+        const QString err = runtime.startServer();
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        runtime.stopServer();
+
+        QTest::qWait(800);
+        QVERIFY(runtime.state() != RuntimeController::RuntimeState::Starting);
+        QVERIFY(runtime.state() != RuntimeController::RuntimeState::Ready);
+    }
 };
 
 QTEST_GUILESS_MAIN(TestRuntimeController)

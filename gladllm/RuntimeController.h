@@ -180,7 +180,7 @@ private:
     void cancelPendingRestart();
 
     void fetchManagedModels();
-    void onModelsReply(QNetworkReply *reply);
+    void onModelsReply(QNetworkReply *reply, quint64 generation);
 
     QString startServer(const QString &task);
     void finishStartServer(const QString &task, const QString &program, const ProbeResult &probe);
@@ -234,6 +234,10 @@ private:
     bool m_switching = false;
     bool m_resolveInProgress = false;
     QNetworkAccessManager *m_modelsNet = nullptr;
+    QPointer<QNetworkReply> m_modelsReply;
+    quint64 m_modelsGeneration = 0;
+    quint64 m_cacheEpoch = 0;
+    quint64 m_resolveGeneration = 0;
     QString m_modelsBaseUrl;
     ServerLaunchConfig m_startedConfig;
     QString m_startedRole;

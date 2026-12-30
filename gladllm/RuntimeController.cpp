@@ -12,6 +12,7 @@
 #include <QVariantMap>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 #include "gladllm/ByteSize.h"
@@ -65,10 +66,10 @@ bool isLoopbackHost(QString host)
 // in /v1/models. The app needs it to keep a request inside the window
 // (ADR 193): without it the thinking budget cannot yield before the answer,
 // and a request that does not fit is aborted by the server.
-QHash<QString, int> externalContextSizes(const QString &baseUrl, const QString &apiKey)
+std::optional<QHash<QString, int>> externalContextSizes(const QString &baseUrl, const QString &apiKey)
 {
     if (baseUrl.isEmpty())
-        return {};
+        return std::nullopt;
     QString root = baseUrl;
     while (root.endsWith('/'))
         root.chop(1);
@@ -78,8 +79,10 @@ QHash<QString, int> externalContextSizes(const QString &baseUrl, const QString &
         options.authorization = "Bearer " + apiKey.toUtf8();
     const HttpClient::Response response = HttpClient::get(QUrl(root + QStringLiteral("/v1/models")), options, 5, /*allowInsecure=*/true);
     if (!response.error.isEmpty() || response.status != 200)
-        return {};
+        return std::nullopt;
     const QJsonDocument doc = QJsonDocument::fromJson(response.body);
+    if (!doc.isObject())
+        return std::nullopt;
     const QJsonArray models = doc.object().value(QStringLiteral("data")).toArray();
     QHash<QString, int> sizes;
     for (const QJsonValue &value : models) {
@@ -96,6 +99,7 @@ QHash<QString, int> externalContextSizes(const QString &baseUrl, const QString &
 struct ExternalRoleSecrets {
     QString apiKey;
     QHash<QString, int> contextSizes;  // model → window; empty when it was not fetched
+    bool contextSizesFetched = false;
     // Why there was no key, when there was none. A store that refused — the
     // item belongs to another build of the app — is not the same as a store
     // that has no key at all, and the user has to be told which one it is.
@@ -311,6 +315,7 @@ void RuntimeController::recomputeLaunchConfigDirty()
 
 void RuntimeController::invalidateResolvedCache()
 {
+    ++m_cacheEpoch;
     m_resolvedCache.clear();
     m_externalContextSizes.clear();
 }
@@ -527,11 +532,12 @@ void RuntimeController::resolveExternalReady(QObject *context, const QString &ta
     const SecretProvider provider = m_secretProvider;
     const bool sizesKnown = m_externalContextSizes.contains(conn.baseUrl);
     const QHash<QString, int> knownSizes = m_externalContextSizes.value(conn.baseUrl);
+    const quint64 cacheEpoch = m_cacheEpoch;
     QPointer<RuntimeController> self(this);
     QPointer<QObject> guard(context);
 
     auto *watcher = new QFutureWatcher<ExternalRoleSecrets>();
-    connect(watcher, &QFutureWatcher<ExternalRoleSecrets>::finished, watcher, [self, watcher, conn, onResolved, task, guard, context]() mutable {
+    connect(watcher, &QFutureWatcher<ExternalRoleSecrets>::finished, watcher, [self, watcher, conn, onResolved, task, guard, context, cacheEpoch]() mutable {
         watcher->deleteLater();
         if (self.isNull())
             return;
@@ -544,10 +550,10 @@ void RuntimeController::resolveExternalReady(QObject *context, const QString &ta
             // "API key required" — so the reason is named here instead.
             conn.error = tr("The API key is in the system secret store, but the store did not give it: %1").arg(secrets.keyError);
             conn.failure = CheckFailure::RequestRejected;
-        } else {
+        } else if (cacheEpoch == self->m_cacheEpoch && secrets.contextSizesFetched) {
             self->m_externalContextSizes.insert(conn.baseUrl, secrets.contextSizes);
         }
-        if (conn.error.isEmpty())
+        if (conn.error.isEmpty() && cacheEpoch == self->m_cacheEpoch)
             self->m_resolvedCache.insert(task, conn);
         if (context && guard.isNull())
             return;  // the caller is gone
@@ -564,7 +570,13 @@ void RuntimeController::resolveExternalReady(QObject *context, const QString &ta
         const bool keyBlocked = secrets.apiKey.isEmpty() && isSecretBlocked(secrets.keyStatus);
         // The window of every model comes with one request per server: the
         // tasks usually share the server, and the list is the same for all.
-        secrets.contextSizes = (sizesKnown || keyBlocked) ? knownSizes : externalContextSizes(conn.baseUrl, secrets.apiKey);
+        if (sizesKnown || keyBlocked) {
+            secrets.contextSizes = knownSizes;
+            secrets.contextSizesFetched = sizesKnown;
+        } else if (const auto fetched = externalContextSizes(conn.baseUrl, secrets.apiKey)) {
+            secrets.contextSizes = *fetched;
+            secrets.contextSizesFetched = true;
+        }
         return secrets;
     }));
 }
@@ -632,6 +644,7 @@ void RuntimeController::ensureConnectionReady(QObject *context, const QString &t
 
 void RuntimeController::startResolveForRole(const QString &task)
 {
+    ++m_resolveGeneration;
     m_resolveInProgress = true;
     m_resolveRole = task;
 
@@ -710,6 +723,7 @@ void RuntimeController::completeResolve(ResolvedConnection conn)
     m_switching = false;
     if (!m_resolveInProgress)
         return;
+    ++m_resolveGeneration;
     m_resolveInProgress = false;
     if (conn.error.isEmpty() && !conn.baseUrl.isEmpty())
         m_resolvedCache.insert(m_resolveRole, conn);
@@ -815,6 +829,12 @@ ResolvedConnection RuntimeController::buildManagedConnection() const
 
 void RuntimeController::fetchManagedModels()
 {
+    if (m_modelsReply) {
+        m_modelsReply->disconnect(this);
+        m_modelsReply->abort();
+        m_modelsReply.clear();
+    }
+    const quint64 generation = ++m_modelsGeneration;
     const ResolvedConnection conn = buildManagedConnection();
     m_modelsBaseUrl = conn.baseUrl;
     if (!m_modelsNet)
@@ -826,13 +846,16 @@ void RuntimeController::fetchManagedModels()
         options.authorization = "Bearer " + conn.apiKey.toUtf8();
     QNetworkRequest req = HttpClient::makeRequest(QUrl(m_modelsBaseUrl + QStringLiteral("/v1/models")), options);
     QNetworkReply *reply = m_modelsNet->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() { onModelsReply(reply); });
+    m_modelsReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, generation]() { onModelsReply(reply, generation); });
 }
 
-void RuntimeController::onModelsReply(QNetworkReply *reply)
+void RuntimeController::onModelsReply(QNetworkReply *reply, quint64 generation)
 {
+    if (m_modelsReply == reply)
+        m_modelsReply.clear();
     reply->deleteLater();
-    if (!m_resolveInProgress)
+    if (generation != m_modelsGeneration || !m_resolveInProgress)
         return;
 
     const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -1042,34 +1065,44 @@ void RuntimeController::finishStartServer(const QString &task, const QString &pr
 
     setBusyState(AppBusyState::StartingRuntime);
     setLoadProgressPercent(-1);
-    const QString err = m_server->start();
-    if (!err.isEmpty()) {
-        setBusyState(AppBusyState::Idle);
-        setState(RuntimeState::Failed);
-        setStatusMessage(err);
-        if (m_resolveInProgress)
-            failResolve(err, CheckFailure::ServerStartFailed);
-        return;
-    }
-    if (m_server->state() == RuntimeState::Failed) {
-        setBusyState(AppBusyState::Idle);
-        const QString fail = describeServerFailure();
-        setStatusMessage(fail);
-        if (m_resolveInProgress)
-            failResolve(fail, serverFailureKind());
-        return;
-    }
-    setState(RuntimeState::Starting);
+    const quint64 resolveGen = m_resolveGeneration;
     m_startedConfig = cfg;
     m_startedConfig.program = program;
     m_startedRole = task;
     m_hasStartedConfig = true;
+    const QString err = m_server->start();
+    if (!err.isEmpty()) {
+        m_hasStartedConfig = false;
+        setBusyState(AppBusyState::Idle);
+        setState(RuntimeState::Failed);
+        setStatusMessage(err);
+        if (m_resolveInProgress && m_resolveGeneration == resolveGen)
+            failResolve(err, CheckFailure::ServerStartFailed);
+        return;
+    }
+    if (m_server->state() == RuntimeState::Failed) {
+        m_hasStartedConfig = false;
+        setBusyState(AppBusyState::Idle);
+        const QString fail = describeServerFailure();
+        setStatusMessage(fail);
+        if (m_resolveInProgress && m_resolveGeneration == resolveGen)
+            failResolve(fail, serverFailureKind());
+        return;
+    }
+    setState(RuntimeState::Starting);
     recomputeLaunchConfigDirty();
     setStatusMessage(tr("Starting server…"));
 }
 
 void RuntimeController::stopServer()
 {
+    ++m_startGeneration;
+    ++m_modelsGeneration;
+    if (m_modelsReply) {
+        m_modelsReply->disconnect(this);
+        m_modelsReply->abort();
+        m_modelsReply.clear();
+    }
     if (!m_server)
         return;
     cancelPendingRestart();
@@ -1215,6 +1248,12 @@ void RuntimeController::cancelPendingStart()
 
     setBusyState(AppBusyState::Idle);
     ++m_startGeneration;
+    ++m_modelsGeneration;
+    if (m_modelsReply) {
+        m_modelsReply->disconnect(this);
+        m_modelsReply->abort();
+        m_modelsReply.clear();
+    }
     const QString message = tr("Server start cancelled");
 
     const auto deferred = std::move(m_deferredResolves);
@@ -1236,6 +1275,13 @@ void RuntimeController::cancelPendingStart()
 
 void RuntimeController::shutdownSync()
 {
+    ++m_startGeneration;
+    ++m_modelsGeneration;
+    if (m_modelsReply) {
+        m_modelsReply->disconnect(this);
+        m_modelsReply->abort();
+        m_modelsReply.clear();
+    }
     cancelPendingRestart();
     if (m_server)
         m_server->shutdownSync(kShutdownTimeoutMs);

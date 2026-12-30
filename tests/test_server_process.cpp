@@ -42,6 +42,7 @@ private slots:
     void reservedArgNamesIncludeApikey();
     void processGuardRejectsOutOfRangePids();
     void serverOwnerIgnoresLiveParentAndEmptyCanonicalPaths();
+    void rapidStopAndStartCancelsPendingRestartTimer();
 };
 
 // Helper that builds a server pointed at the mock binary. Timers/network need
@@ -383,6 +384,37 @@ void TestServerProcess::serverOwnerIgnoresLiveParentAndEmptyCanonicalPaths()
     parent->stop();
     QTRY_COMPARE_WITH_TIMEOUT(int(child->state()), int(RuntimeState::Stopped), 8000);
     QTRY_COMPARE_WITH_TIMEOUT(int(parent->state()), int(RuntimeState::Stopped), 8000);
+}
+
+void TestServerProcess::rapidStopAndStartCancelsPendingRestartTimer()
+{
+    QTemporaryDir dir;
+    QString logFile;
+    QScopedPointer<LlamaServerProcess> s(makeServer({QStringLiteral("--crash-after"), QStringLiteral("400")}, 8000, true, dir, logFile));
+    QVERIFY(s->start().isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(s->state() == RuntimeState::Ready, 12000);
+    QTRY_COMPARE_WITH_TIMEOUT(s->statusMessage(), QStringLiteral("Server crashed — restarting…"), 6000);
+    const QString oldToken = s->authToken();
+    s->stop();
+    QTRY_COMPARE_WITH_TIMEOUT(int(s->state()), int(RuntimeState::Stopped), 8000);
+
+    LlamaServerProcess::Options clean;
+    clean.program = QString::fromUtf8(GLADLLM_MOCK_SERVER);
+    clean.arguments = {QStringLiteral("--hello"), QStringLiteral("5")};
+    clean.port = 0;
+    clean.startupTimeoutMs = 8000;
+    clean.autoRestart = false;
+    clean.logFile = logFile;
+    s->setOptions(clean);
+    QVERIFY(s->start().isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(s->state() == RuntimeState::Ready, 12000);
+    const QString newToken = s->authToken();
+    QVERIFY(newToken != oldToken);
+    QTest::qWait(800);
+    QCOMPARE(s->state(), RuntimeState::Ready);
+    QCOMPARE(s->authToken(), newToken);
+    s->stop();
+    QTRY_COMPARE_WITH_TIMEOUT(int(s->state()), int(RuntimeState::Stopped), 8000);
 }
 
 QTEST_MAIN(TestServerProcess)
