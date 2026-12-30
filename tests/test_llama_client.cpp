@@ -784,10 +784,60 @@ private slots:
         QFuture<HttpResponse> future = client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QString(), QString(), 5000, 5000, [&events](const QByteArray &data) { events.append(data); });
         QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 10000);
         QVERIFY2(future.result().success, qPrintable(future.result().error));
-        QCOMPARE(events.size(), 3);
-        QCOMPARE(events.at(0), QByteArrayLiteral("line1"));
-        QCOMPARE(events.at(1), QByteArrayLiteral("line2"));
-        QCOMPARE(events.at(2), QByteArrayLiteral("trailing-without-terminator"));
+        QVERIFY(!future.result().streamDone);
+        QCOMPARE(events.size(), 2);
+        QCOMPARE(events.at(0), QByteArrayLiteral("line1\nline2"));
+        QCOMPARE(events.at(1), QByteArrayLiteral("trailing-without-terminator"));
+    }
+
+    void endpointUrlNormalizesTrailingSlashAndV1()
+    {
+        QCOMPARE(LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:8080/")).toString(), QStringLiteral("http://127.0.0.1:8080/v1/chat/completions"));
+        QCOMPARE(LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:8080/v1")).toString(), QStringLiteral("http://127.0.0.1:8080/v1/chat/completions"));
+        QCOMPARE(LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:8080/v1/")).toString(), QStringLiteral("http://127.0.0.1:8080/v1/chat/completions"));
+        QCOMPARE(LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:8080/api/v1/"), QStringLiteral("/v1/models")).toString(), QStringLiteral("http://127.0.0.1:8080/api/v1/models"));
+    }
+
+    void responseMetadataAndErrorBodyArePreserved()
+    {
+        SseTestServer server;
+        server.onRequest = [](QTcpSocket *socket, const QByteArray &req) {
+            if (req.startsWith("GET ")) {
+                QByteArray body = req.contains("X-Custom: hello") ? QByteArrayLiteral("{\"ok\":true}") : QByteArrayLiteral("{\"ok\":false}");
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Reply: world\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+            } else {
+                const QByteArray body = QByteArrayLiteral("{\"error\":{\"message\":\"bad input\"}}");
+                socket->write("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+            }
+            socket->flush();
+            socket->disconnectFromHost();
+        };
+        QVERIFY(server.start());
+
+        LlamaClient client;
+        RequestOptions getOpts;
+        getOpts.method = QByteArrayLiteral("GET");
+        getOpts.extraHeaders.append({QByteArrayLiteral("X-Custom"), QByteArrayLiteral("hello")});
+        getOpts.connectionTimeoutMs = 0;
+        const QUrl getUrl = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()), QStringLiteral("/v1/models"));
+        QFuture<HttpResponse> getFuture = client.sendRequest(getUrl, {}, QString(), QString(), getOpts);
+        QTRY_VERIFY_WITH_TIMEOUT(getFuture.isFinished(), 5000);
+        const HttpResponse getResp = getFuture.result();
+        QVERIFY2(getResp.success, qPrintable(getResp.error));
+        QCOMPARE(getResp.httpStatus, 200);
+        QCOMPARE(getResp.body, QByteArrayLiteral("{\"ok\":true}"));
+        const bool hasReplyHeader =
+            std::any_of(getResp.headers.cbegin(), getResp.headers.cend(), [](const auto &h) { return h.first.compare("X-Reply", Qt::CaseInsensitive) == 0 && h.second == "world"; });
+        QVERIFY(hasReplyHeader);
+
+        const QUrl postUrl = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> errFuture = client.postJson(postUrl, QByteArrayLiteral("{}"), QString(), QString(), 0, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(errFuture.isFinished(), 5000);
+        const HttpResponse errResp = errFuture.result();
+        QVERIFY(!errResp.success);
+        QCOMPARE(errResp.httpStatus, 400);
+        QCOMPARE(errResp.body, QByteArrayLiteral("{\"error\":{\"message\":\"bad input\"}}"));
+        QVERIFY(errResp.error.contains(QStringLiteral("bad input")));
     }
 
 private:
