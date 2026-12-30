@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QUuid>
 
 namespace gladllm {
 
@@ -39,7 +40,7 @@ bool StagedInstall::commit(QString *error)
 
     QString backupDir;
     if (QFileInfo::exists(m_finalPath)) {
-        backupDir = m_finalPath + QStringLiteral(".old-") + QString::number(QDateTime::currentMSecsSinceEpoch());
+        backupDir = m_finalPath + QStringLiteral(".old-") + QString::number(QDateTime::currentMSecsSinceEpoch()) + QLatin1Char('-') + QUuid::createUuid().toString(QUuid::Id128).left(8);
         if (!QDir().rename(m_finalPath, backupDir))
             return fail(QObject::tr("Unable to move the existing install aside"));
     }

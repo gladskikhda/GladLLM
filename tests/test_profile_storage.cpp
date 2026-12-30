@@ -224,6 +224,21 @@ private slots:
         p.id = QStringLiteral("p1");
         QVERIFY(!store.putUserProfile(p));
     }
+
+    void readEnvelopeRejectsNonObjectRoot()
+    {
+        const QString p = path(QStringLiteral("array.json"));
+        QFile f(p);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("[]");
+        f.close();
+
+        bool ok = true;
+        QString error;
+        ProfileStorage::readEnvelope(p, 1, QStringLiteral("TestStore"), &ok, &error);
+        QVERIFY(!ok);
+        QVERIFY(!error.isEmpty());
+    }
 };
 
 QTEST_MAIN(TestProfileStorage)

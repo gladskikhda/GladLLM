@@ -7,6 +7,7 @@
 #include "gladllm/ServerCapabilities.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace gladllm {
 
@@ -61,6 +62,13 @@ void appendPair(QStringList &args, const QString &flag, const QString &value)
     args.append(value);
 }
 
+QString formatNumber(double value)
+{
+    if (std::isfinite(value) && std::trunc(value) == value && std::abs(value) < 9e15)
+        return QString::number(static_cast<qint64>(value));
+    return QString::number(value);
+}
+
 }  // namespace
 
 QStringList ServerLaunchConfig::toArguments(const ServerCapabilities &caps) const
@@ -92,7 +100,7 @@ QStringList ServerLaunchConfig::toArguments(const ServerCapabilities &caps) cons
             continue;  // owned by the fields above; never duplicated
         args.append(p.name.startsWith(u'-') ? p.name : QStringLiteral("--") + p.name);
         if (p.kind == LaunchValueKind::Number)
-            args.append(QString::number(p.value.toDouble()));
+            args.append(formatNumber(p.value.toDouble()));
         else if (p.kind == LaunchValueKind::Text)
             args.append(p.value.toString());
     }

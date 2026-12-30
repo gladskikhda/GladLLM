@@ -116,6 +116,26 @@ private slots:
         }
         QVERIFY2(QFileInfo::exists(QDir(staging).filePath(QStringLiteral("model.gguf.part"))), "keepOnDestruct must preserve staging contents");
     }
+
+    void rapidConsecutiveCommitsSucceed()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString finalDir = QDir(dir.path()).filePath(QStringLiteral("rapid"));
+        for (int i = 0; i < 5; ++i) {
+            const QString staging = StagedInstall::stagingPathFor(dir.path(), QStringLiteral("stage-%1").arg(i));
+            StagedInstall staged(staging, finalDir);
+            QFile f(QDir(staging).filePath(QStringLiteral("payload.txt")));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray::number(i));
+            f.close();
+            QString error;
+            QVERIFY2(staged.commit(&error), qPrintable(error));
+        }
+        QFile result(QDir(finalDir).filePath(QStringLiteral("payload.txt")));
+        QVERIFY(result.open(QIODevice::ReadOnly));
+        QCOMPARE(result.readAll(), QByteArrayLiteral("4"));
+    }
 };
 
 QTEST_MAIN(TestStagedInstall)

@@ -73,8 +73,14 @@ QJsonDocument readJson(const QString &path, bool *ok, QString *error)
 QJsonDocument readEnvelope(const QString &path, int expectedSchemaVersion, const QString &storeName, bool *ok, QString *error, bool *tooNew)
 {
     QJsonDocument doc = readJson(path, ok, error);
-    if (!*ok || !doc.isObject())
+    if (!*ok)
         return doc;
+    if (!doc.isObject()) {
+        *ok = false;
+        if (error)
+            *error = QStringLiteral("root is not an object");
+        return doc;
+    }
 
     if (tooNew)
         *tooNew = false;

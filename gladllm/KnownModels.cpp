@@ -98,16 +98,8 @@ QString KnownModels::quantIdForFile(const QString &repo, const QString &fileName
 
 QString KnownModels::defaultIdForTask(const QString &task) const
 {
-    for (const ModelDescriptor &model : m_models) {
-        const ModelTaskBinding *taskBinding = bindingFor(model, task);
-        if (taskBinding && taskBinding->isDefault && !model.externalOnly)
-            return model.id;
-    }
-    for (const ModelDescriptor &model : m_models) {
-        if (!model.externalOnly && bindingFor(model, task))
-            return model.id;
-    }
-    return QString();
+    const QStringList ids = defaultIdsForTask(task);
+    return ids.isEmpty() ? QString() : ids.first();
 }
 
 QStringList KnownModels::defaultIdsForTask(const QString &task) const
@@ -133,9 +125,12 @@ QStringList KnownModels::defaultIdsForTask(const QString &task) const
     for (const RankedCandidate &candidate : ranked)
         out.append(candidate.id);
     if (out.isEmpty()) {
-        const QString fallback = defaultIdForTask(task);
-        if (!fallback.isEmpty())
-            out.append(fallback);
+        for (const ModelDescriptor &model : m_models) {
+            if (!model.externalOnly && bindingFor(model, task)) {
+                out.append(model.id);
+                break;
+            }
+        }
     }
     return out;
 }

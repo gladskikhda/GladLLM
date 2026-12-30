@@ -292,6 +292,7 @@ void DownloadTask::issueRequest()
             httpOptions.headers.insert("If-Range", m_ifRangeValue.toUtf8());
     }
     m_fileOpen = false;
+    m_metadataHandled = false;
     m_reply = m_nam->get(HttpClient::makeRequest(m_effectiveUrl, httpOptions));
     connect(m_reply, &QNetworkReply::metaDataChanged, this, [this, reply = m_reply]() { onMetadata(reply); });
     connect(m_reply, &QNetworkReply::readyRead, this, [this, reply = m_reply]() { onData(reply); });
@@ -319,12 +320,14 @@ QString DownloadTask::ifRangeValue() const
 
 void DownloadTask::onMetadata(QNetworkReply *reply)
 {
-    if (m_reply != reply || m_state != State::Running)
+    if (m_reply != reply || m_state != State::Running || m_metadataHandled)
         return;
 
     const QUrl redirect = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
     if (redirect.isValid())
         return;  // handled in onFinished via handleRedirect()
+
+    m_metadataHandled = true;
 
     const QString etag = QString::fromLatin1(reply->rawHeader("ETag"));
     const QString lastModified = QString::fromLatin1(reply->rawHeader("Last-Modified"));
@@ -700,7 +703,7 @@ void DownloadTask::readMeta()
 
 void DownloadTask::cancel(bool deletePartial)
 {
-    if (m_state == State::Completed || m_state == State::Canceled)
+    if (m_state == State::Completed || m_state == State::Failed || m_state == State::Canceled)
         return;
     m_cancelRequested = true;
     m_cancelDeletePartial = deletePartial;

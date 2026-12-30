@@ -74,6 +74,7 @@ private slots:
     void secretLikeNameMatrix();
     void draftModelReportsSecretLikeNames();
     void apiKeyDoesNotSettleInTheUserJson();
+    void argvFormatsLargeIntegerWithoutScientificNotation();
 };
 
 static ServerCapabilities modernCaps()
@@ -444,6 +445,15 @@ void TestLaunchConfig::apiKeyDoesNotSettleInTheUserJson()
     const QStringList args = cfg.toArguments(modernCaps());
     QCOMPARE(args.count(QStringLiteral("--api-key")), 0);
     QVERIFY(!args.contains(QStringLiteral("sk-hand-edited")));
+}
+
+void TestLaunchConfig::argvFormatsLargeIntegerWithoutScientificNotation()
+{
+    ServerLaunchConfig cfg;
+    cfg.host.clear();
+    cfg.parameters.append(makeParameter(QStringLiteral("ctx-size"), LaunchValueKind::Number, QVariant(1000000.0), 1));
+    const QStringList args = cfg.toArguments(modernCaps());
+    QCOMPARE(args, (QStringList{QStringLiteral("--ctx-size"), QStringLiteral("1000000")}));
 }
 
 QTEST_MAIN(TestLaunchConfig)

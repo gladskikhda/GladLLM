@@ -171,6 +171,7 @@ void TestKnownModels::defaultIdsForTaskOrdersByRankAndPreservesLegacyIsDefault()
         gladllm::KnownModels models;
         models.set({ext, b, c, unranked});
         QCOMPARE(models.defaultIdsForTask(QStringLiteral("translate")), (QStringList{QStringLiteral("C"), QStringLiteral("B")}));
+        QCOMPARE(models.defaultIdForTask(QStringLiteral("translate")), QStringLiteral("C"));
         QCOMPARE(models.defaultIdsForTask(QStringLiteral("unranked-task")), QStringList{QStringLiteral("U")});
         QVERIFY(models.defaultIdsForTask(QStringLiteral("ext-only")).isEmpty());
         QVERIFY(models.defaultIdsForTask(QStringLiteral("unknown")).isEmpty());

@@ -286,7 +286,7 @@ QList<ModelQuantModel::Row> ModelQuantModel::buildRows() const
         // installed, the curated size otherwise.
         qint64 projectorBytes = descriptor.files.projector.sizeBytes;
         for (const ModelEntry &entry : installed) {
-            if (entry.repo == descriptor.files.repo && !entry.mmprojPath.isEmpty()) {
+            if (!descriptor.files.repo.isEmpty() && entry.repo == descriptor.files.repo && !entry.mmprojPath.isEmpty()) {
                 projectorBytes = QFileInfo(entry.mmprojPath).size();
                 break;
             }
@@ -301,7 +301,7 @@ QList<ModelQuantModel::Row> ModelQuantModel::buildRows() const
         for (int i = 0; i < installed.size(); ++i) {
             const ModelEntry &entry = installed.at(i);
             const QString stem = modelStem(entry.modelPath);
-            if (entry.repo != descriptor.files.repo || covered.contains(stem))
+            if (descriptor.files.repo.isEmpty() || entry.repo != descriptor.files.repo || covered.contains(stem))
                 continue;
             if (!all && !matchesRole(entry, m_settings, m_task, defaultTask))
                 continue;

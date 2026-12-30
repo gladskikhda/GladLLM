@@ -150,6 +150,7 @@ private:
     bool m_cancelDeletePartial = false;
     bool m_abortRequested = false;
     bool m_finalFailure = false;
+    bool m_metadataHandled = false;
 
     QList<int> m_retryDelaysMs = {2000, 5000};
     int m_retryAttempt = 0;
