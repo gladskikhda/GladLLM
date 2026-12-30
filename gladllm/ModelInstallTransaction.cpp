@@ -166,12 +166,20 @@ void ModelInstallTransaction::setRetryDelaysMs(const QList<int> &delaysMs)
     m_downloads->setRetryDelaysMs(delaysMs);
 }
 
-QString ModelInstallTransaction::hubToken() const
+namespace {
+
+bool isSecretBlocked(SecretStatus status)
+{
+    return status == SecretStatus::Refused || status == SecretStatus::Failed || status == SecretStatus::Unavailable;
+}
+
+}  // namespace
+
+SecretValue ModelInstallTransaction::readHubToken() const
 {
     if (!m_secretProvider)
-        return QString();
-    const SecretValue secret = m_secretProvider(SecretKind::ModelHubToken, QString());
-    return secret.status == SecretStatus::Ok ? secret.value : QString();
+        return SecretValue{{}, {}, SecretStatus::NotFound};
+    return m_secretProvider(SecretKind::ModelHubToken, QString());
 }
 
 ModelInstallTransaction::~ModelInstallTransaction()
@@ -291,81 +299,92 @@ void ModelInstallTransaction::beginPrepare(const ModelPreset &preset)
     const QString prefer = preset.model;
     const QString preferMmproj = preset.mmproj;
 
-    const QString token = hubToken();
+    const SecretProvider secretProvider = m_secretProvider;
     const QString modelsDir = m_installState.paths().modelsDir();
     const QUrl hubBaseUrl = m_hubBaseUrl;
     const ModelTaskBinding *binding = m_models.binding(preset.modelId, m_pendingRole);
     const QJsonObject appFields = binding ? binding->appFields : QJsonObject();
 
-    QFuture<std::pair<InstallPlan, QString>> future = QtConcurrent::run([repo, pin, prefer, preferMmproj, preset, appFields, token, modelsDir, hubBaseUrl]() -> std::pair<InstallPlan, QString> {
-        QString err;
-        QByteArray auth;
-        if (!token.isEmpty())
-            auth = QStringLiteral("Bearer %1").arg(token).toUtf8();
-        QString rev;
-        if (!pin.isEmpty()) {
-            rev = pin;
-        } else {
-            rev = ModelCatalog::fetchHeadSha(nullptr, repo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
-            if (rev.isEmpty())
-                return {InstallPlan{}, err.isEmpty() ? QObject::tr("Could not resolve repository %1").arg(repo) : err};
-        }
-        const QList<HfFile> tree = ModelCatalog::fetchTree(nullptr, repo, rev, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
-        if (tree.isEmpty())
-            return {InstallPlan{}, err.isEmpty() ? QObject::tr("No files found in %1").arg(repo) : err};
-
-        QStringList modelNames;
-        QString mmprojRel;
-        selectModelFiles(tree, prefer, preferMmproj, &modelNames, mmprojRel);
-        if (modelNames.isEmpty())
-            return {InstallPlan{}, QObject::tr("No usable model file found in %1").arg(repo)};
-
-        QString mtpRel;
-        QString mtpRepo;
-        QString mtpRevision;
-        if (!preset.mtp.isEmpty()) {
-            mtpRepo = preset.mtpRepo.isEmpty() ? repo : preset.mtpRepo;
-            if (!preset.mtpRevision.isEmpty()) {
-                mtpRevision = preset.mtpRevision;
-            } else if (mtpRepo == repo) {
-                mtpRevision = rev;
-            } else {
-                mtpRevision = ModelCatalog::fetchHeadSha(nullptr, mtpRepo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
-                if (mtpRevision.isEmpty())
-                    return {InstallPlan{}, err.isEmpty() ? QObject::tr("Could not resolve repository %1").arg(mtpRepo) : err};
-            }
-            const QList<HfFile> mtpTree = mtpRepo == repo ? tree : ModelCatalog::fetchTree(nullptr, mtpRepo, mtpRevision, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
-            if (mtpTree.isEmpty())
-                return {InstallPlan{}, err.isEmpty() ? QObject::tr("No files found in %1").arg(mtpRepo) : err};
-            const QString wantLeaf = ModelCatalog::leafName(preset.mtp);
-            for (const HfFile &f : mtpTree) {
-                if (!f.isDir && ModelCatalog::leafName(f.path) == wantLeaf) {
-                    mtpRel = f.path;
-                    break;
+    QFuture<std::pair<InstallPlan, QString>> future =
+        QtConcurrent::run([repo, pin, prefer, preferMmproj, preset, appFields, secretProvider, modelsDir, hubBaseUrl]() -> std::pair<InstallPlan, QString> {
+            QString token;
+            if (secretProvider) {
+                const SecretValue secret = secretProvider(SecretKind::ModelHubToken, QString());
+                if (isSecretBlocked(secret.status)) {
+                    return {InstallPlan{},
+                            secret.error.isEmpty() ? QCoreApplication::translate("gladllm::ModelInstallTransaction", "The system secret store did not give the Hugging Face token") : secret.error};
                 }
+                if (secret.status == SecretStatus::Ok)
+                    token = secret.value;
             }
-            if (mtpRel.isEmpty())
-                return {InstallPlan{}, QObject::tr("Draft module %1 not found in %2").arg(preset.mtp, mtpRepo)};
-        }
+            QString err;
+            QByteArray auth;
+            if (!token.isEmpty())
+                auth = QStringLiteral("Bearer %1").arg(token).toUtf8();
+            QString rev;
+            if (!pin.isEmpty()) {
+                rev = pin;
+            } else {
+                rev = ModelCatalog::fetchHeadSha(nullptr, repo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
+                if (rev.isEmpty())
+                    return {InstallPlan{}, err.isEmpty() ? QObject::tr("Could not resolve repository %1").arg(repo) : err};
+            }
+            const QList<HfFile> tree = ModelCatalog::fetchTree(nullptr, repo, rev, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
+            if (tree.isEmpty())
+                return {InstallPlan{}, err.isEmpty() ? QObject::tr("No files found in %1").arg(repo) : err};
 
-        InstallPlan p;
-        p.repo = repo;
-        p.revision = rev;
-        p.title = preset.title.isEmpty() ? repo : preset.title;
-        p.license = preset.license;
-        p.appFields = appFields;
-        p.ctxSize = preset.ctxSize;
-        p.presetId = preset.id;
-        p.dir = QDir(modelsDir).filePath(repoDirName(repo));
-        p.mmprojRel = mmprojRel;
-        p.mtpRel = mtpRel;
-        p.mtpRepo = mtpRepo;
-        p.mtpRevision = mtpRevision;
-        p.modelNames = modelNames;
-        p.fileSha256 = preset.sha256;
-        p.files = tree;
-        return {std::move(p), QString()};
-    });
+            QStringList modelNames;
+            QString mmprojRel;
+            selectModelFiles(tree, prefer, preferMmproj, &modelNames, mmprojRel);
+            if (modelNames.isEmpty())
+                return {InstallPlan{}, QObject::tr("No usable model file found in %1").arg(repo)};
+
+            QString mtpRel;
+            QString mtpRepo;
+            QString mtpRevision;
+            if (!preset.mtp.isEmpty()) {
+                mtpRepo = preset.mtpRepo.isEmpty() ? repo : preset.mtpRepo;
+                if (!preset.mtpRevision.isEmpty()) {
+                    mtpRevision = preset.mtpRevision;
+                } else if (mtpRepo == repo) {
+                    mtpRevision = rev;
+                } else {
+                    mtpRevision = ModelCatalog::fetchHeadSha(nullptr, mtpRepo, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
+                    if (mtpRevision.isEmpty())
+                        return {InstallPlan{}, err.isEmpty() ? QObject::tr("Could not resolve repository %1").arg(mtpRepo) : err};
+                }
+                const QList<HfFile> mtpTree = mtpRepo == repo ? tree : ModelCatalog::fetchTree(nullptr, mtpRepo, mtpRevision, err, auth, ModelCatalog::kRequestTimeoutMs, hubBaseUrl);
+                if (mtpTree.isEmpty())
+                    return {InstallPlan{}, err.isEmpty() ? QObject::tr("No files found in %1").arg(mtpRepo) : err};
+                const QString wantLeaf = ModelCatalog::leafName(preset.mtp);
+                for (const HfFile &f : mtpTree) {
+                    if (!f.isDir && ModelCatalog::leafName(f.path) == wantLeaf) {
+                        mtpRel = f.path;
+                        break;
+                    }
+                }
+                if (mtpRel.isEmpty())
+                    return {InstallPlan{}, QObject::tr("Draft module %1 not found in %2").arg(preset.mtp, mtpRepo)};
+            }
+
+            InstallPlan p;
+            p.repo = repo;
+            p.revision = rev;
+            p.title = preset.title.isEmpty() ? repo : preset.title;
+            p.license = preset.license;
+            p.appFields = appFields;
+            p.ctxSize = preset.ctxSize;
+            p.presetId = preset.id;
+            p.dir = QDir(modelsDir).filePath(repoDirName(repo));
+            p.mmprojRel = mmprojRel;
+            p.mtpRel = mtpRel;
+            p.mtpRepo = mtpRepo;
+            p.mtpRevision = mtpRevision;
+            p.modelNames = modelNames;
+            p.fileSha256 = preset.sha256;
+            p.files = tree;
+            return {std::move(p), QString()};
+        });
 
     const int generation = ++m_prepareGeneration;
 
@@ -471,14 +490,24 @@ void ModelInstallTransaction::beginDownload()
     if (!m_pending.mtpRel.isEmpty())
         checks.append({m_pending.mtpRel, ModelCatalog::leafName(m_pending.mtpRel), expectedShaFor(m_pending.mtpRel), &ModelEntry::draftPath});
 
+    const SecretValue secret = readHubToken();
+    if (isSecretBlocked(secret.status)) {
+        setBusy(false);
+        setStatusMessage(secret.error.isEmpty() ? tr("The system secret store did not give the Hugging Face token") : secret.error);
+        setState(State::Error);
+        releaseInstallLock();
+        return;
+    }
+    const QString token = secret.status == SecretStatus::Ok ? secret.value : QString();
+
     const int downloadGen = ++m_downloadGeneration;
     auto *watcher = new QFutureWatcher<QHash<QString, qint64>>(this);
-    connect(watcher, &QFutureWatcher<QHash<QString, qint64>>::finished, this, [this, watcher, downloadGen]() {
+    connect(watcher, &QFutureWatcher<QHash<QString, qint64>>::finished, this, [this, watcher, downloadGen, token]() {
         const QHash<QString, qint64> completedSizes = watcher->result();
         watcher->deleteLater();
         if (downloadGen != m_downloadGeneration || m_state != State::Downloading)
             return;
-        enqueueModelFiles(completedSizes);
+        enqueueModelFiles(completedSizes, token);
     });
     watcher->setFuture(QtConcurrent::run([dir, revision, installed, checks]() {
         QHash<QString, qint64> completed;
@@ -504,7 +533,7 @@ void ModelInstallTransaction::beginDownload()
     }));
 }
 
-void ModelInstallTransaction::enqueueModelFiles(const QHash<QString, qint64> &completedSizes)
+void ModelInstallTransaction::enqueueModelFiles(const QHash<QString, qint64> &completedSizes, const QString &token)
 {
     QSet<QString> leaves;
     for (const QString &path : std::as_const(m_pending.modelNames))
@@ -532,17 +561,17 @@ void ModelInstallTransaction::enqueueModelFiles(const QHash<QString, qint64> &co
     for (const QString &path : std::as_const(m_pending.modelNames)) {
         if (completedSizes.contains(ModelCatalog::leafName(path)))
             continue;
-        enqueueFile(path, repo, rev);
+        enqueueFile(path, repo, rev, token);
         ++enqueued;
         if (m_state != State::Downloading)
             return;
     }
     if (m_state == State::Downloading && !m_pending.mmprojRel.isEmpty() && !completedSizes.contains(ModelCatalog::leafName(m_pending.mmprojRel))) {
-        enqueueFile(m_pending.mmprojRel, repo, rev);
+        enqueueFile(m_pending.mmprojRel, repo, rev, token);
         ++enqueued;
     }
     if (m_state == State::Downloading && !m_pending.mtpRel.isEmpty() && !completedSizes.contains(ModelCatalog::leafName(m_pending.mtpRel))) {
-        enqueueFile(m_pending.mtpRel, m_pending.mtpRepo, m_pending.mtpRevision);
+        enqueueFile(m_pending.mtpRel, m_pending.mtpRepo, m_pending.mtpRevision, token);
         ++enqueued;
     }
 
@@ -553,12 +582,11 @@ void ModelInstallTransaction::enqueueModelFiles(const QHash<QString, qint64> &co
         QMetaObject::invokeMethod(this, [this]() { maybeFinishDownloads(); }, Qt::QueuedConnection);
 }
 
-void ModelInstallTransaction::enqueueFile(const QString &repoPath, const QString &repo, const QString &commitSha)
+void ModelInstallTransaction::enqueueFile(const QString &repoPath, const QString &repo, const QString &commitSha, const QString &token)
 {
     const QString leaf = ModelCatalog::leafName(repoPath);
     const QUrl url = ModelCatalog::resolveUrl(repo, commitSha, repoPath, m_hubBaseUrl);
     QString auth;
-    const QString token = hubToken();
     if (!token.isEmpty())
         auth = QStringLiteral("Bearer %1").arg(token);
 

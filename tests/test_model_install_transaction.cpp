@@ -592,6 +592,45 @@ private slots:
         QVERIFY(QFileInfo::exists(QDir(stagingDir).filePath(QStringLiteral("old-Q4_K_M.gguf"))));
         QVERIFY(!QFileInfo::exists(QDir(finalDir).filePath(QStringLiteral("old-Q4_K_M.gguf"))));
     }
+
+    void refusedHubTokenFailsPrepareWithoutNetwork()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+
+        MockHubServer hub;
+        QVERIFY(hub.start());
+
+        FakeRuntimeSettings settings;
+        settings.runtimeRootDir_ = temp.filePath(QStringLiteral("runtime"));
+        settings.runtimeModelsDir_ = temp.filePath(QStringLiteral("models"));
+        InstalledState installed(settings);
+        TaskRegistry tasks;
+        tasks.registerTask(QStringLiteral("translate"), QStringLiteral("Translate"));
+        tasks.setDefaultTask(QStringLiteral("translate"));
+        KnownModels models;
+
+        ModelInstallTransaction tx(settings, installed, models, tasks);
+        tx.setHubBaseUrl(hub.baseUrl());
+        tx.setSecretProvider([](gladllm::SecretKind kind, const QString &) {
+            gladllm::SecretValue value;
+            if (kind == gladllm::SecretKind::ModelHubToken) {
+                value.status = gladllm::SecretStatus::Refused;
+                value.error = QStringLiteral("Keychain refused token");
+            }
+            return value;
+        });
+
+        ModelPreset preset;
+        preset.id = QStringLiteral("p1");
+        preset.repo = QStringLiteral("org/repo");
+        preset.title = QStringLiteral("Demo");
+
+        tx.prepare(preset, QStringLiteral("translate"));
+        QTRY_COMPARE_WITH_TIMEOUT(int(tx.state()), int(ModelInstallTransaction::State::Error), 5000);
+        QCOMPARE(tx.statusMessage(), QStringLiteral("Keychain refused token"));
+        QVERIFY(hub.requestedPaths.isEmpty());
+    }
 };
 
 QTEST_MAIN(TestModelInstallTransaction)

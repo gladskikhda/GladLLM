@@ -24,12 +24,33 @@ using namespace gladllm;
 #endif
 
 namespace {
-// An address from the TEST-NET/unused range: the TCP connect phase cannot
-// complete quickly — it either hangs until the connect timeout or fails with
-// unreachable. Both outcomes resolve the future, which is what these tests
-// assert; the reason is irrelevant.
-constexpr const char *kBlackHoleHost = "10.255.255.1";
-constexpr quint16 kBlackHolePort = 81;
+
+class SilentTcpServer : public QObject
+{
+public:
+    bool start()
+    {
+        connect(&m_server, &QTcpServer::newConnection, this, [this]() {
+            while (QTcpSocket *socket = m_server.nextPendingConnection())
+                m_sockets.append(socket);
+        });
+        return m_server.listen(QHostAddress::LocalHost, 0);
+    }
+
+    int port() const { return m_server.serverPort(); }
+
+    ~SilentTcpServer() override
+    {
+        for (QTcpSocket *socket : std::as_const(m_sockets)) {
+            socket->abort();
+            socket->deleteLater();
+        }
+    }
+
+private:
+    QTcpServer m_server;
+    QList<QTcpSocket *> m_sockets;
+};
 
 class QueueServer : public QObject
 {
@@ -153,31 +174,32 @@ private slots:
     // overlapping requests must reach a result.
     void overlappingConnectsBothFinish()
     {
+        SilentTcpServer silent;
+        QVERIFY(silent.start());
         LlamaClient client;
-        const QUrl url(QStringLiteral("http://%1:%2/v1/chat/completions").arg(kBlackHoleHost).arg(kBlackHolePort));
-        QFuture<HttpResponse> first = client.postJson(url, "{}", {}, {}, 4000, 4000);
-        QFuture<HttpResponse> second = client.postJson(url, "{}", {}, {}, 4000, 4000);
+        const QUrl url(QStringLiteral("http://127.0.0.1:%1/v1/chat/completions").arg(silent.port()));
+        QFuture<HttpResponse> first = client.postJson(url, "{}", {}, {}, 500, 300);
+        QFuture<HttpResponse> second = client.postJson(url, "{}", {}, {}, 500, 300);
 
-        QTRY_VERIFY_WITH_TIMEOUT(first.isFinished(), 15000);
-        QTRY_VERIFY_WITH_TIMEOUT(second.isFinished(), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(first.isFinished(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(second.isFinished(), 5000);
         QVERIFY(!first.result().success);
         QVERIFY(!second.result().success);
         QVERIFY(!first.result().error.isEmpty());
         QVERIFY(!second.result().error.isEmpty());
     }
 
-    void abortFinishesConnectPhase()
+    void abortFinishesInFlightRequest()
     {
+        SilentTcpServer silent;
+        QVERIFY(silent.start());
         LlamaClient client;
-        const QUrl url(QStringLiteral("http://%1:%2/v1/chat/completions").arg(kBlackHoleHost).arg(kBlackHolePort));
-        QFuture<HttpResponse> future = client.postJson(url, "{}", {}, {}, 8000, 8000);
-        // Some environments answer the black-hole connect instantly (no hang
-        // to abort); the premise of this test is a connect still in flight.
-        if (future.isFinished())
-            QSKIP("the connect finished immediately — nothing to abort mid-flight");
+        const QUrl url(QStringLiteral("http://127.0.0.1:%1/v1/chat/completions").arg(silent.port()));
+        QFuture<HttpResponse> future = client.postJson(url, "{}", {}, {}, 5000, 5000);
+        QVERIFY(!future.isFinished());
 
         client.abort();
-        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 5000);
         QVERIFY(!future.result().success);
         QCOMPARE(future.result().error, QStringLiteral("Operation canceled"));
     }
@@ -216,11 +238,13 @@ private slots:
         QVERIFY(std::any_of(lines.cbegin(), lines.cend(), [this](const QString &line) { return line.contains(QStringLiteral("127.0.0.1:%1").arg(m_mockPort)); }));
         QVERIFY(std::none_of(lines.cbegin(), lines.cend(), [](const QString &line) { return line.contains(QStringLiteral("alice")) || line.contains(QStringLiteral("secret-pw")); }));
 
-        const QUrl deadUrl(QStringLiteral("http://alice:secret-pw@%1:%2/v1/chat/completions").arg(kBlackHoleHost).arg(kBlackHolePort));
-        QFuture<HttpResponse> dead = client.postJson(deadUrl, "{}", {}, {}, 3000, 3000);
-        QTRY_VERIFY_WITH_TIMEOUT(dead.isFinished(), 15000);
+        SilentTcpServer silent;
+        QVERIFY(silent.start());
+        const QUrl deadUrl(QStringLiteral("http://alice:secret-pw@127.0.0.1:%1/v1/chat/completions").arg(silent.port()));
+        QFuture<HttpResponse> dead = client.postJson(deadUrl, "{}", {}, {}, 500, 300);
+        QTRY_VERIFY_WITH_TIMEOUT(dead.isFinished(), 5000);
         QVERIFY(!dead.result().success);
-        QVERIFY(dead.result().error.contains(QStringLiteral("10.255.255.1")));
+        QVERIFY(!dead.result().error.isEmpty());
         QVERIFY(!dead.result().error.contains(QStringLiteral("alice")));
         QVERIFY(!dead.result().error.contains(QStringLiteral("secret-pw")));
 
@@ -509,18 +533,19 @@ private slots:
         QCOMPARE(chunks.size(), 1);
     }
 
-    void streamAbortFinishesConnectPhase()
+    void streamAbortFinishesInFlightRequest()
     {
+        SilentTcpServer silent;
+        QVERIFY(silent.start());
         LlamaClient client;
-        const QUrl url(QStringLiteral("http://%1:%2/v1/chat/completions").arg(kBlackHoleHost).arg(kBlackHolePort));
+        const QUrl url(QStringLiteral("http://127.0.0.1:%1/v1/chat/completions").arg(silent.port()));
         bool callbackInvoked = false;
         QFuture<HttpResponse> future =
-            client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QString(), QString(), 8000, 8000, [&callbackInvoked](const QByteArray &) { callbackInvoked = true; });
-        if (future.isFinished())
-            QSKIP("the connect finished immediately — nothing to abort mid-flight");
+            client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QString(), QString(), 5000, 5000, [&callbackInvoked](const QByteArray &) { callbackInvoked = true; });
+        QVERIFY(!future.isFinished());
 
         client.abort();
-        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 5000);
         QVERIFY(!future.result().success);
         QVERIFY(!callbackInvoked);
         QCOMPARE(future.result().error, QStringLiteral("Operation canceled"));
@@ -673,6 +698,96 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 10000);
         QCOMPARE(seen, 1);
         QVERIFY(!future.result().success);
+    }
+
+    void concurrentPostJsonRequestsReturnDistinctBodies()
+    {
+        SseTestServer server;
+        int counter = 0;
+        server.onRequest = [&counter](QTcpSocket *socket, const QByteArray &req) {
+            const int id = ++counter;
+            const QByteArray body = QByteArrayLiteral("{\"id\":") + QByteArray::number(id) + QByteArrayLiteral(",\"len\":") + QByteArray::number(req.size()) + QByteArrayLiteral("}");
+            const int delayMs = id == 1 ? 80 : 10;
+            QTimer::singleShot(delayMs, socket, [socket, body]() {
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->flush();
+                socket->disconnectFromHost();
+            });
+        };
+        QVERIFY(server.start());
+
+        LlamaClient client;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> first = client.postJson(url, QByteArrayLiteral("{\"n\":1}"), QString(), QString(), 5000, 5000);
+        QFuture<HttpResponse> second = client.postJson(url, QByteArrayLiteral("{\"n\":22}"), QString(), QString(), 5000, 5000);
+
+        QTRY_VERIFY_WITH_TIMEOUT(first.isFinished() && second.isFinished(), 10000);
+        QVERIFY2(first.result().success, qPrintable(first.result().error));
+        QVERIFY2(second.result().success, qPrintable(second.result().error));
+        QVERIFY(first.result().body != second.result().body);
+    }
+
+    void streamRejectsRedirect()
+    {
+        SseTestServer server;
+        server.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            socket->write("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket->flush();
+            socket->disconnectFromHost();
+        };
+        QVERIFY(server.start());
+
+        LlamaClient client;
+        bool callbackInvoked = false;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> future =
+            client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QStringLiteral("secret"), QString(), 5000, 5000, [&callbackInvoked](const QByteArray &) { callbackInvoked = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 10000);
+        QVERIFY(!future.result().success);
+        QVERIFY(!callbackInvoked);
+        QVERIFY(future.result().error.contains(QStringLiteral("redirect"), Qt::CaseInsensitive));
+    }
+
+    void streamReports401Unauthorized()
+    {
+        SseTestServer server;
+        server.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            const QByteArray body = QByteArrayLiteral("{\"error\":\"bad key\"}");
+            socket->write("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+            socket->flush();
+            socket->disconnectFromHost();
+        };
+        QVERIFY(server.start());
+
+        LlamaClient client;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> future = client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QStringLiteral("bad"), QString(), 5000, 5000, [](const QByteArray &) {});
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 10000);
+        QVERIFY(!future.result().success);
+        QVERIFY(future.result().error.contains(QStringLiteral("401")));
+    }
+
+    void streamHandlesUnexpectedEofAndMultilineData()
+    {
+        SseTestServer server;
+        server.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            const QByteArray body = QByteArrayLiteral("data: line1\ndata: line2\n\ndata: trailing-without-terminator");
+            socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+            socket->flush();
+            socket->disconnectFromHost();
+        };
+        QVERIFY(server.start());
+
+        LlamaClient client;
+        QList<QByteArray> events;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> future = client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QString(), QString(), 5000, 5000, [&events](const QByteArray &data) { events.append(data); });
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 10000);
+        QVERIFY2(future.result().success, qPrintable(future.result().error));
+        QCOMPARE(events.size(), 3);
+        QCOMPARE(events.at(0), QByteArrayLiteral("line1"));
+        QCOMPARE(events.at(1), QByteArrayLiteral("line2"));
+        QCOMPARE(events.at(2), QByteArrayLiteral("trailing-without-terminator"));
     }
 
 private:

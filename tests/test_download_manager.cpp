@@ -25,8 +25,9 @@ using namespace gladllm;
 namespace {
 
 struct RecordedRequest {
-    QString range;    // empty when no Range header
-    QString ifRange;  // empty when no If-Range header
+    QString range;          // empty when no Range header
+    QString ifRange;        // empty when no If-Range header
+    QString authorization;  // empty when no Authorization header
 };
 
 class TestServer : public QObject
@@ -34,6 +35,7 @@ class TestServer : public QObject
 public:
     QByteArray content;
     QString etag;
+    QString redirectLocation;
     bool honorRanges = false;
     bool omitEtagOn206 = false;
     bool return416OnRange = false;
@@ -129,6 +131,7 @@ private:
         const QList<QByteArray> lines = head.split('\n');
         QString range;
         QString ifRange;
+        QString authorization;
         for (int i = 1; i < lines.size(); ++i) {
             const QByteArray line = lines.at(i).trimmed();
             const int colon = line.indexOf(':');
@@ -140,8 +143,17 @@ private:
                 range = QString::fromLatin1(value);
             else if (name == "if-range")
                 ifRange = QString::fromLatin1(value);
+            else if (name == "authorization")
+                authorization = QString::fromLatin1(value);
         }
-        requests.append({range, ifRange});
+        requests.append({range, ifRange, authorization});
+
+        if (!redirectLocation.isEmpty()) {
+            QList<QByteArray> headers;
+            headers.append("Location: " + redirectLocation.toUtf8());
+            respond(socket, "HTTP/1.1 302 Found", headers, QByteArray(), 0, false);
+            return;
+        }
 
         if (!range.isEmpty() && honorRanges) {
             if (return416OnRange) {
@@ -323,6 +335,7 @@ private slots:
     void noDigestIsRefusedWhenRequired();
     void parallelLimitRespectsTwoSlots();
     void refusesInsecureUrlByDefault();
+    void crossOriginRedirectStripsAuthorizationHeader();
     // A mid-stream connection drop is retried on its own: the retry resumes
     // from the .part and completes without the user re-clicking.
     void retryAfterDroppedConnectionResumesAndCompletes();
@@ -926,6 +939,36 @@ void TestDownloadManager::refusesInsecureUrlByDefault()
     DownloadTask *task = mgr.taskAt(row);
     QTRY_COMPARE_WITH_TIMEOUT(int(task->state()), int(DownloadTask::State::Failed), 3000);
     QVERIFY(task->error().contains(QStringLiteral("https"), Qt::CaseInsensitive));
+}
+
+void TestDownloadManager::crossOriginRedirectStripsAuthorizationHeader()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    TestServer origin;
+    TestServer target;
+    const QByteArray data = pattern(2048);
+    target.content = data;
+    QVERIFY(target.start());
+    origin.redirectLocation = target.url(QStringLiteral("final.bin"));
+    QVERIFY(origin.start());
+
+    DownloadManager mgr;
+    mgr.setAllowLoopbackHttp(true);
+    DownloadTask::Request req = makeReq(origin.url(QStringLiteral("start.bin")), dir.path(), QStringLiteral("out.bin"), sha256Hex(data));
+    req.authorization = QStringLiteral("Bearer secret-token");
+    const int row = mgr.enqueue(req);
+    DownloadTask *task = mgr.taskAt(row);
+    QTRY_COMPARE_WITH_TIMEOUT(int(task->state()), int(DownloadTask::State::Completed), 5000);
+
+    QCOMPARE(origin.requests.size(), 1);
+    QCOMPARE(origin.requests.first().authorization, QStringLiteral("Bearer secret-token"));
+    QCOMPARE(target.requests.size(), 1);
+    QVERIFY(target.requests.first().authorization.isEmpty());
+
+    QFile out(QDir(dir.path()).filePath(QStringLiteral("out.bin")));
+    QVERIFY(out.open(QIODevice::ReadOnly));
+    QCOMPARE(out.readAll(), data);
 }
 
 QTEST_MAIN(TestDownloadManager)

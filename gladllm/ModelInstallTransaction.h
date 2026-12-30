@@ -99,14 +99,14 @@ private:
     void beginPrepare(const ModelPreset &preset);
     void onPrepareDone(const InstallPlan &p, const QString &err);
     void beginDownload();
-    void enqueueModelFiles(const QHash<QString, qint64> &completedSizes);
-    void enqueueFile(const QString &repoPath, const QString &repo, const QString &commitSha);
+    void enqueueModelFiles(const QHash<QString, qint64> &completedSizes, const QString &token);
+    void enqueueFile(const QString &repoPath, const QString &repo, const QString &commitSha, const QString &token);
     QString expectedShaFor(const QString &repoPath) const;
     bool preservePendingFiles(QString *error, QStringList *movedFiles = nullptr);
     void cleanupUnlistedStagingFiles() const;
     void cleanupSessionStaging();
     void maybeFinishDownloads();
-    QString hubToken() const;
+    SecretValue readHubToken() const;
     void completeInstall();
     void releaseInstallLock();
 
