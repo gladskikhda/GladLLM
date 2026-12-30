@@ -604,6 +604,32 @@ private slots:
         QVERIFY(!r.ok);
     }
 
+    void tarRejectsRatioBomb()
+    {
+        QTemporaryDir dir;
+        const QByteArray payload(2 * 1024 * 1024, '\0');
+        const QString archive = writeZip(dir, QStringLiteral("bomb.tar.gz"), gzipBytes(payload));
+        const QString out = QDir(dir.path()).filePath(QStringLiteral("out"));
+        const ExtractResult r = ArchiveExtractor::extractTarGz(archive, out);
+        QVERIFY(!r.ok);
+        QVERIFY2(r.error.contains(QStringLiteral("ratio")), qPrintable(r.error));
+    }
+
+    void tarRejectsTraversalDirectoryEntry()
+    {
+        QTemporaryDir dir;
+        QList<TEntry> entries;
+        TEntry bad;
+        bad.name = QStringLiteral("../../evil/");
+        bad.isDir = true;
+        entries << bad;
+        const QString archive = writeZip(dir, QStringLiteral("trav.tar.gz"), gzipBytes(buildTar(entries)));
+        const QString out = QDir(dir.path()).filePath(QStringLiteral("out"));
+        const ExtractResult r = ArchiveExtractor::extractTarGz(archive, out);
+        QVERIFY(!r.ok);
+        QVERIFY2(r.error.contains(QStringLiteral("traversal")), qPrintable(r.error));
+    }
+
     // Optional integration check against a real llama.cpp release archive:
     // point GLADLLM_REAL_TAR_GZ at a downloaded `.tar.gz` to verify extraction
     // produces a usable llama-server. Skipped when the variable is unset.

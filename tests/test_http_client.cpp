@@ -120,6 +120,112 @@ private slots:
         QVERIFY(!response.error.isEmpty());
         QCOMPARE(response.status, 0);
     }
+
+    void isAllowedUrlRejectsInvalidOrEmptyHost()
+    {
+        QVERIFY(!HttpClient::isAllowedUrl(QUrl(), true));
+        QVERIFY(!HttpClient::isAllowedUrl(QUrl(QStringLiteral("https:///path")), true));
+        QVERIFY(!HttpClient::isAllowedUrl(QUrl(QStringLiteral("http://")), true));
+        QVERIFY(HttpClient::isAllowedUrl(QUrl(QStringLiteral("http://127.0.0.1:8080/ok")), true));
+    }
+
+    void crossHostRedirectStripsSensitiveHeaders()
+    {
+        QTcpServer target;
+        QTcpServer origin;
+        QByteArray targetReq;
+        connect(&target, &QTcpServer::newConnection, this, [&]() {
+            while (QTcpSocket *socket = target.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket, &targetReq]() {
+                    targetReq += socket->readAll();
+                    if (!targetReq.contains("\r\n\r\n"))
+                        return;
+                    const QByteArray body("ok");
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->flush();
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        connect(&origin, &QTcpServer::newConnection, this, [&]() {
+            while (QTcpSocket *socket = origin.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket, &target]() {
+                    if (!socket->readAll().contains("\r\n\r\n"))
+                        return;
+                    socket->write("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:" + QByteArray::number(target.serverPort()) + "/t\r\nContent-Length: 0\r\n\r\n");
+                    socket->flush();
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        QVERIFY(target.listen(QHostAddress::LocalHost, 0));
+        QVERIFY(origin.listen(QHostAddress::LocalHost, 0));
+
+        HttpClient::Options options;
+        options.timeoutMs = 5000;
+        options.headers.insert("Authorization", "Bearer header-secret");
+        options.headers.insert("Cookie", "sid=123");
+        options.headers.insert("X-Api-Key", "k-secret");
+        options.headers.insert("X-Custom", "keep");
+
+        const HttpClient::Response response = HttpClient::get(QUrl(QStringLiteral("http://127.0.0.1:%1/s").arg(origin.serverPort())), options, 5, /*allowInsecure=*/true);
+        QCOMPARE(response.status, 200);
+        const QByteArray lower = targetReq.toLower();
+        QVERIFY(!lower.contains("authorization:"));
+        QVERIFY(!lower.contains("cookie:"));
+        QVERIFY(!lower.contains("x-api-key:"));
+        QVERIFY(lower.contains("x-custom: keep"));
+    }
+
+    void maxResponseBytesAbortsOversizedResponse()
+    {
+        QTcpServer server;
+        connect(&server, &QTcpServer::newConnection, this, [&]() {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket]() {
+                    if (!socket->readAll().contains("\r\n\r\n"))
+                        return;
+                    const QByteArray body(4096, 'Z');
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->flush();
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+        HttpClient::Options options;
+        options.timeoutMs = 5000;
+        options.maxResponseBytes = 512;
+        const HttpClient::Response response = HttpClient::get(QUrl(QStringLiteral("http://127.0.0.1:%1/big").arg(server.serverPort())), options, 5, /*allowInsecure=*/true);
+        QVERIFY(response.body.isEmpty());
+        QVERIFY2(response.error.contains(QStringLiteral("size limit")), qPrintable(response.error));
+    }
+
+    void redirectRejectsHttpsToHttpDowngrade()
+    {
+        class FakeReply : public QNetworkReply
+        {
+        public:
+            explicit FakeReply(const QUrl &location)
+            {
+                setAttribute(QNetworkRequest::RedirectionTargetAttribute, location);
+                setFinished(true);
+            }
+            void abort() override {}
+
+        protected:
+            qint64 readData(char *, qint64) override { return -1; }
+        };
+
+        FakeReply reply(QUrl(QStringLiteral("http://127.0.0.1:8080/downgraded")));
+        const HttpClient::Redirect r = HttpClient::redirectFor(&reply, QUrl(QStringLiteral("https://example.com/start")), 0, 5, /*allowInsecure=*/true);
+        QVERIFY(r.present);
+        QVERIFY(!r.allowed);
+    }
 };
 
 QTEST_MAIN(TestHttpClient)

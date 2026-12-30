@@ -52,6 +52,8 @@ QNetworkRequest HttpClient::makeRequest(const QUrl &url, const Options &options)
 
 bool HttpClient::isAllowedUrl(const QUrl &url, bool allowInsecure)
 {
+    if (!url.isValid() || url.host().isEmpty())
+        return false;
     if (url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0)
         return true;
     if (!allowInsecure)
@@ -83,7 +85,8 @@ HttpClient::Redirect HttpClient::redirectFor(const QNetworkReply *reply, const Q
 
     redirect.present = true;
     redirect.target = current.resolved(target);
-    redirect.allowed = hopsUsed < maxHops && isAllowedUrl(redirect.target, allowInsecure);
+    const bool downgrade = current.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0 && redirect.target.scheme().compare(QStringLiteral("http"), Qt::CaseInsensitive) == 0;
+    redirect.allowed = hopsUsed < maxHops && !downgrade && isAllowedUrl(redirect.target, allowInsecure);
     redirect.crossHost = !isSameOrigin(redirect.target, current);
     return redirect;
 }
@@ -99,7 +102,13 @@ HttpClient::Response HttpClient::get(QNetworkAccessManager *nam, const QUrl &url
     Response response;
     QUrl current = url;
     QByteArray authorization = options.authorization;
+    QHash<QByteArray, QByteArray> hopHeaders = options.headers;
     int hops = 0;
+
+    auto isSensitiveHeader = [](const QByteArray &name) {
+        const QByteArray lower = name.toLower();
+        return lower == "authorization" || lower == "proxy-authorization" || lower == "cookie" || lower == "x-api-key" || lower == "api-key";
+    };
 
     // The first URL is filtered by the same rule as a redirect: the policy
     // lives in one place, and both callers inherit it (ADR 211).
@@ -111,6 +120,7 @@ HttpClient::Response HttpClient::get(QNetworkAccessManager *nam, const QUrl &url
     while (true) {
         Options hop = options;
         hop.authorization = authorization;
+        hop.headers = hopHeaders;
         QNetworkReply *reply = manager.get(makeRequest(current, hop));
         if (!reply) {
             response.error = QStringLiteral("no network manager");
@@ -118,6 +128,7 @@ HttpClient::Response HttpClient::get(QNetworkAccessManager *nam, const QUrl &url
         }
 
         bool timedOut = false;
+        bool tooLarge = false;
         QTimer watchdog;
         watchdog.setSingleShot(true);
         QEventLoop loop;
@@ -125,15 +136,36 @@ HttpClient::Response HttpClient::get(QNetworkAccessManager *nam, const QUrl &url
             timedOut = true;
             reply->abort();
         });
+        if (options.maxResponseBytes > 0) {
+            const qint64 limit = options.maxResponseBytes;
+            QObject::connect(reply, &QNetworkReply::downloadProgress, &loop, [reply, limit, &tooLarge](qint64 received, qint64) {
+                if (!tooLarge && received > limit) {
+                    tooLarge = true;
+                    reply->abort();
+                }
+            });
+            QObject::connect(reply, &QNetworkReply::readyRead, &loop, [reply, limit, &tooLarge]() {
+                if (!tooLarge && reply->bytesAvailable() > limit) {
+                    tooLarge = true;
+                    reply->abort();
+                }
+            });
+        }
         QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
         watchdog.start(options.timeoutMs > 0 ? options.timeoutMs : 30000);
-        loop.exec();
+        if (!reply->isFinished())
+            loop.exec();
         watchdog.stop();
 
         if (timedOut) {
             reply->deleteLater();
             response.timedOut = true;
             response.error = QStringLiteral("request timed out");
+            return response;
+        }
+        if (tooLarge) {
+            reply->deleteLater();
+            response.error = QStringLiteral("response exceeds size limit");
             return response;
         }
 
@@ -144,8 +176,15 @@ HttpClient::Response HttpClient::get(QNetworkAccessManager *nam, const QUrl &url
                 response.error = QStringLiteral("refused to follow the redirect");
                 return response;
             }
-            if (redirect.crossHost)
+            if (redirect.crossHost) {
                 authorization.clear();
+                for (auto it = hopHeaders.begin(); it != hopHeaders.end();) {
+                    if (isSensitiveHeader(it.key()))
+                        it = hopHeaders.erase(it);
+                    else
+                        ++it;
+                }
+            }
             current = redirect.target;
             ++hops;
             continue;

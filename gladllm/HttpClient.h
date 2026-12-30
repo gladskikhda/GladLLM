@@ -18,8 +18,9 @@ class HttpClient
 public:
     struct Options {
         int timeoutMs = 30000;
-        QByteArray authorization;               ///< first hop only
-        QHash<QByteArray, QByteArray> headers;  ///< extra request headers
+        qint64 maxResponseBytes = 64 * 1024 * 1024;  ///< <= 0 disables the cap
+        QByteArray authorization;                    ///< first hop only
+        QHash<QByteArray, QByteArray> headers;       ///< extra request headers
     };
 
     static void applyProcessDefaults();

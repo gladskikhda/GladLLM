@@ -252,7 +252,7 @@ ExtractResult ArchiveExtractor::extractZip(const QString &zipPath, const QString
         bool isDir = false;
         QString nameError;
         const QString name = normalizeName(rawName, valid, nameError, isDir);
-        if (!valid && !isDir) {
+        if (!valid) {
             result.error = nameError;
             return result;
         }
@@ -456,6 +456,7 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
     std::array<char, kChunkSize> chunk{};
     int zres = Z_OK;
     bool bomb = false;
+    bool ratioBomb = false;
     while (zres == Z_OK) {
         stream.next_out = reinterpret_cast<Bytef *>(chunk.data());
         stream.avail_out = static_cast<uInt>(chunk.size());
@@ -464,6 +465,10 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
         if (count > 0) {
             if (tar.size() > kMaxTotalBytes - count) {
                 bomb = true;
+                break;
+            }
+            if (tar.size() + count > 1024 * 1024 && compressed.size() > 0 && tar.size() + count > qint64(compressed.size()) * kMaxCompressionRatio) {
+                ratioBomb = true;
                 break;
             }
             tar.append(chunk.data(), count);
@@ -482,6 +487,10 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
         }
     }
     inflateEnd(&stream);
+    if (ratioBomb) {
+        result.error = QObject::tr("archive compression ratio exceeds limit");
+        return result;
+    }
     if (bomb) {
         result.error = QObject::tr("archive total uncompressed size exceeds limit");
         return result;
@@ -561,11 +570,17 @@ ExtractResult ArchiveExtractor::extractTarGz(const QString &tarGzPath, const QSt
         if (fullName.startsWith(QLatin1String("./")))
             fullName = fullName.mid(2);
 
+        if (typeflag == '5' && fullName.isEmpty()) {
+            pendingLongName.clear();
+            pendingPax = PaxValues{};
+            continue;
+        }
+
         bool valid = false;
         bool isDir = false;
         QString nameError;
         const QString normalized = normalizeName(fullName, valid, nameError, isDir);
-        if (!valid && !isDir) {
+        if (!valid) {
             result.error = nameError;
             return result;
         }

@@ -48,7 +48,8 @@ GetResult pullGet(QNetworkAccessManager *nam, const QUrl &url, const QByteArray 
     HttpClient::Options options;
     options.authorization = authorization;
     options.timeoutMs = timeoutMs;
-    const HttpClient::Response response = HttpClient::get(nam, url, options, ModelCatalog::kMaxRedirects, /*allowInsecure=*/true);
+    const bool allowInsecure = url.scheme().compare(QStringLiteral("http"), Qt::CaseInsensitive) == 0 && HttpClient::isAllowedUrl(url, true);
+    const HttpClient::Response response = HttpClient::get(nam, url, options, ModelCatalog::kMaxRedirects, allowInsecure);
     GetResult result;
     result.status = response.status > 0 ? response.status : -1;
     result.body = response.body;
