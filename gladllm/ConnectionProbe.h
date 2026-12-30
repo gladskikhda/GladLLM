@@ -2,12 +2,14 @@
 
 #include <QElapsedTimer>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QUrl>
 
 #include "gladllm/SecretProvider.h"
 
 class QNetworkAccessManager;
+class QNetworkReply;
 
 namespace gladllm {
 
@@ -50,13 +52,14 @@ signals:
     void probeFinished();
 
 private:
-    void startRequest(const QUrl &url, const QString &apiKey);
+    void startRequest(const QUrl &url, const QString &apiKey, quint64 generation);
     void finish(bool ok, const QString &error);
 
     [[maybe_unused]] RuntimeSettings &m_settings;
     SecretProvider m_secretProvider;
     QNetworkAccessManager *m_network = nullptr;
-    QElapsedTimer m_timer;
+    QPointer<QNetworkReply> m_activeReply;
+    quint64 m_generation = 0;
     bool m_running = false;
     bool m_ok = false;
     int m_httpStatus = 0;

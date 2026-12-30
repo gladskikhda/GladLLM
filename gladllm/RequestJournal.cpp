@@ -20,9 +20,8 @@ QString sizeText(int bytes)
     return QString::number(bytes / (1024.0 * 1024.0), 'f', 1) + QStringLiteral(" MiB");
 }
 
-QString errorText(const QByteArray &body)
+QString errorTextFromDoc(const QJsonDocument &doc)
 {
-    const QJsonDocument doc = QJsonDocument::fromJson(body);
     if (!doc.isObject())
         return QString();
     const QJsonValue error = doc.object().value(QStringLiteral("error"));
@@ -31,6 +30,13 @@ QString errorText(const QByteArray &body)
     if (error.isString())
         return error.toString();
     return QString();
+}
+
+QString truncateExcerpt(QString text)
+{
+    if (text.size() > RequestJournal::kExcerptLimit)
+        text = text.left(RequestJournal::kExcerptLimit) + QStringLiteral("…");
+    return text;
 }
 
 }  // namespace
@@ -43,9 +49,11 @@ RequestJournal &RequestJournal::instance()
 
 void RequestJournal::record(const Record &record)
 {
+    Record capped = record;
+    capped.excerpt = truncateExcerpt(capped.excerpt);
     {
         QMutexLocker locker(&m_mutex);
-        m_records.append(record);
+        m_records.append(std::move(capped));
         while (m_records.size() > kMaxRecords) {
             // format() is the only source of the line count: the mirror of
             // the journal must drop exactly the lines the record occupied.
@@ -93,16 +101,19 @@ QString RequestJournal::excerptOf(const QByteArray &body)
     if (doc.isObject()) {
         const QJsonArray choices = doc.object().value(QStringLiteral("choices")).toArray();
         if (!choices.isEmpty()) {
-            const QJsonObject message = choices.first().toObject().value(QStringLiteral("message")).toObject();
-            const QString content = message.value(QStringLiteral("content")).toString();
+            const QJsonObject choice = choices.first().toObject();
+            const QString content = choice.value(QStringLiteral("message")).toObject().value(QStringLiteral("content")).toString();
             if (!content.isEmpty())
-                return content;
+                return truncateExcerpt(content);
+            const QString text = choice.value(QStringLiteral("text")).toString();
+            if (!text.isEmpty())
+                return truncateExcerpt(text);
         }
-        const QString error = errorText(body);
+        const QString error = errorTextFromDoc(doc);
         if (!error.isEmpty())
-            return error;
+            return truncateExcerpt(error);
     }
-    return QString::fromUtf8(body).simplified();
+    return truncateExcerpt(QString::fromUtf8(body.left(kExcerptLimit * 4)).simplified());
 }
 
 QStringList RequestJournal::format(const Record &record)

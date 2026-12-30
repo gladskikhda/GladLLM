@@ -75,8 +75,11 @@ private:
     static QString displayUrl(const QUrl &url);
 
 private:
+    struct StreamState;
+
     QNetworkAccessManager m_network;
     QPointer<QNetworkReply> m_currentReply;
+    std::weak_ptr<StreamState> m_activeStreamState;
     // The request state itself lives in the postJson lambdas; these two only
     // let abort() reach the newest connect phase.
     QPointer<QTcpSocket> m_connectSocket;

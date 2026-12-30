@@ -22,16 +22,6 @@ namespace {
 constexpr qint64 kMaxResponseBytes = 64 * 1024 * 1024;
 constexpr int kMaxStreamExcerptChars = 1200;
 
-struct StreamState {
-    QByteArray lineBuffer;
-    QByteArray errorBody;
-    QString excerpt;
-    qint64 totalBytes = 0;
-    bool doneSeen = false;
-    bool finished = false;
-    StreamChunkCallback onData;
-};
-
 void appendStreamExcerpt(QString &excerpt, const QByteArray &payload)
 {
     if (excerpt.size() >= kMaxStreamExcerptChars)
@@ -60,6 +50,17 @@ void appendStreamExcerpt(QString &excerpt, const QByteArray &payload)
         excerpt = QString::fromUtf8(payload).simplified();
 }
 }  // namespace
+
+struct LlamaClient::StreamState {
+    QByteArray lineBuffer;
+    QByteArray errorBody;
+    QString excerpt;
+    qint64 totalBytes = 0;
+    bool doneSeen = false;
+    bool finished = false;
+    bool aborted = false;
+    StreamChunkCallback onData;
+};
 
 QUrl LlamaClient::endpointUrl(const QString &baseUrl, const QString &endpointPath)
 {
@@ -91,9 +92,16 @@ QFuture<HttpResponse> LlamaClient::postJson(const QUrl &url, const QByteArray &b
     auto *socket = new QTcpSocket(&m_network);
     m_connectSocket = socket;
     m_connectPromise = promise;
+    auto *timer = new QTimer(socket);
+    timer->setSingleShot(true);
+    auto completed = std::make_shared<bool>(false);
     // Per-request completion: the promise and socket travel with the lambdas,
     // so an overlapping second postJson cannot strand this future (C++-I4).
-    const auto finish = [this, socket, promise, trace](HttpResponse response) {
+    const auto finish = [this, socket, timer, promise, trace, completed](HttpResponse response) {
+        if (*completed || promise->future().isFinished())
+            return;
+        *completed = true;
+        timer->stop();
         if (m_connectSocket == socket)
             m_connectPromise.reset();
         socket->disconnect();
@@ -104,8 +112,6 @@ QFuture<HttpResponse> LlamaClient::postJson(const QUrl &url, const QByteArray &b
         promise->addResult(std::move(response));
         promise->finish();
     };
-    auto *timer = new QTimer(socket);
-    timer->setSingleShot(true);
     const bool https = url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0;
     const quint16 port = quint16(url.port(https ? 443 : 80));
 
@@ -115,7 +121,10 @@ QFuture<HttpResponse> LlamaClient::postJson(const QUrl &url, const QByteArray &b
     QObject::connect(socket, &QTcpSocket::errorOccurred, socket, [finish, socket, url](QAbstractSocket::SocketError) {
         finish(HttpResponse{false, {}, QCoreApplication::translate("LlamaClient", "Connection to %1 failed: %2").arg(displayUrl(url), socket->errorString())});
     });
-    QObject::connect(socket, &QTcpSocket::connected, socket, [this, socket, timer, promise, url, body, apiKey, responseTimeoutMs, trace]() {
+    QObject::connect(socket, &QTcpSocket::connected, socket, [this, socket, timer, promise, url, body, apiKey, responseTimeoutMs, trace, completed]() {
+        if (*completed)
+            return;
+        *completed = true;
         timer->stop();
         socket->disconnect();  // the connect-phase handlers must not see abort()'s error
         if (m_connectSocket == socket) {
@@ -127,7 +136,8 @@ QFuture<HttpResponse> LlamaClient::postJson(const QUrl &url, const QByteArray &b
         startPost(promise, url, body, apiKey, responseTimeoutMs, trace);
     });
 
-    timer->start(connectionTimeoutMs);
+    if (connectionTimeoutMs > 0)
+        timer->start(connectionTimeoutMs);
     socket->connectToHost(url.host(), port);
     return future;
 }
@@ -162,9 +172,13 @@ void LlamaClient::startPost(
         }
     });
 
-    QObject::connect(reply, &QNetworkReply::finished, reply, [reply, promise, responseTimeoutMs, trace, url]() mutable {
+    QObject::connect(reply, &QNetworkReply::finished, reply, [this, reply, timer, promise, responseTimeoutMs, trace, url]() mutable {
+        timer->stop();
+        if (m_currentReply == reply)
+            m_currentReply.clear();
         HttpResponse response;
-        const QByteArray replyBody = reply->readAll();
+        const bool tooLarge = reply->property("gladllmTooLarge").toBool();
+        const QByteArray replyBody = tooLarge ? QByteArray() : reply->readAll();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         trace->status = status;
         trace->responseBytes = replyBody.size();
@@ -172,7 +186,7 @@ void LlamaClient::startPost(
         if (status >= 300 && status < 400) {
             response.error = QCoreApplication::translate("LlamaClient", "The server returned a redirect — the endpoint must not redirect requests");
             trace->error = response.error;
-        } else if (reply->property("gladllmTooLarge").toBool()) {
+        } else if (tooLarge) {
             // The cap aborts after the body is already in: the transport may
             // report no error, so the verdict rides on the property alone.
             response.error = QCoreApplication::translate("LlamaClient", "The server response exceeded the reasonable size (%1 MB)").arg(kMaxResponseBytes / (1024 * 1024));
@@ -200,7 +214,8 @@ void LlamaClient::startPost(
             response.success = true;
             response.body = replyBody;
         }
-        trace->excerpt = RequestJournal::excerptOf(replyBody);
+        if (!tooLarge)
+            trace->excerpt = RequestJournal::excerptOf(replyBody);
         RequestJournal::instance().record(*trace);
         promise->addResult(std::move(response));
         promise->finish();
@@ -224,9 +239,14 @@ LlamaClient::postJsonStream(const QUrl &url, const QByteArray &body, const QStri
     auto *socket = new QTcpSocket(&m_network);
     m_connectSocket = socket;
     m_connectPromise = promise;
-    const auto finish = [this, socket, promise, trace](HttpResponse response) {
-        if (promise->future().isFinished())
+    auto *timer = new QTimer(socket);
+    timer->setSingleShot(true);
+    auto completed = std::make_shared<bool>(false);
+    const auto finish = [this, socket, timer, promise, trace, completed](HttpResponse response) {
+        if (*completed || promise->future().isFinished())
             return;
+        *completed = true;
+        timer->stop();
         if (m_connectSocket == socket)
             m_connectPromise.reset();
         socket->disconnect();
@@ -237,8 +257,6 @@ LlamaClient::postJsonStream(const QUrl &url, const QByteArray &body, const QStri
         promise->addResult(std::move(response));
         promise->finish();
     };
-    auto *timer = new QTimer(socket);
-    timer->setSingleShot(true);
     const bool https = url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0;
     const quint16 port = quint16(url.port(https ? 443 : 80));
 
@@ -248,7 +266,10 @@ LlamaClient::postJsonStream(const QUrl &url, const QByteArray &body, const QStri
     QObject::connect(socket, &QTcpSocket::errorOccurred, socket, [finish, socket, url](QAbstractSocket::SocketError) {
         finish(HttpResponse{false, {}, QCoreApplication::translate("LlamaClient", "Connection to %1 failed: %2").arg(displayUrl(url), socket->errorString())});
     });
-    QObject::connect(socket, &QTcpSocket::connected, socket, [this, socket, timer, promise, url, body, apiKey, idleTimeoutMs, trace, onData = std::move(onData)]() mutable {
+    QObject::connect(socket, &QTcpSocket::connected, socket, [this, socket, timer, promise, url, body, apiKey, idleTimeoutMs, trace, completed, onData = std::move(onData)]() mutable {
+        if (*completed)
+            return;
+        *completed = true;
         timer->stop();
         socket->disconnect();
         if (m_connectSocket == socket) {
@@ -260,7 +281,8 @@ LlamaClient::postJsonStream(const QUrl &url, const QByteArray &body, const QStri
         startPostStream(promise, url, body, apiKey, idleTimeoutMs, trace, std::move(onData));
     });
 
-    timer->start(connectionTimeoutMs);
+    if (connectionTimeoutMs > 0)
+        timer->start(connectionTimeoutMs);
     socket->connectToHost(url.host(), port);
     return future;
 }
@@ -285,6 +307,7 @@ void LlamaClient::startPostStream(const std::shared_ptr<QPromise<HttpResponse>> 
 
     auto state = std::make_shared<StreamState>();
     state->onData = std::move(onData);
+    m_activeStreamState = state;
 
     auto *timer = new QTimer(reply);
     timer->setSingleShot(true);
@@ -323,9 +346,9 @@ void LlamaClient::startPostStream(const std::shared_ptr<QPromise<HttpResponse>> 
     };
 
     const auto drainCompleteSseLines = [processSseLine](const std::shared_ptr<StreamState> &st) {
-        // Re-check finished on every iteration: onData may call client.abort()
-        // synchronously while additional lines sit in lineBuffer.
-        while (!st->finished && !st->doneSeen) {
+        // Re-check finished and aborted on every iteration: onData may call
+        // client.abort() synchronously while additional lines sit in lineBuffer.
+        while (!st->finished && !st->aborted && !st->doneSeen) {
             const qsizetype nl = st->lineBuffer.indexOf('\n');
             if (nl < 0)
                 break;
@@ -383,12 +406,12 @@ void LlamaClient::startPostStream(const std::shared_ptr<QPromise<HttpResponse>> 
         const bool tooLarge = reply->property("gladllmTooLarge").toBool();
 
         if (!tooLarge) {
-            if (sse && reply->error() == QNetworkReply::NoError) {
+            if (sse && reply->error() == QNetworkReply::NoError && !state->aborted) {
                 if (!remaining.isEmpty()) {
                     state->lineBuffer.append(remaining);
                     drainCompleteSseLines(state);
                 }
-                if (!state->finished && !state->doneSeen && !state->lineBuffer.isEmpty()) {
+                if (!state->finished && !state->aborted && !state->doneSeen && !state->lineBuffer.isEmpty()) {
                     QByteArray tail = std::move(state->lineBuffer);
                     state->lineBuffer.clear();
                     processSseLine(state, std::move(tail));
@@ -401,6 +424,8 @@ void LlamaClient::startPostStream(const std::shared_ptr<QPromise<HttpResponse>> 
         }
 
         state->finished = true;
+        if (m_activeStreamState.lock() == state)
+            m_activeStreamState.reset();
 
         HttpResponse response;
         trace->status = status;
@@ -412,6 +437,9 @@ void LlamaClient::startPostStream(const std::shared_ptr<QPromise<HttpResponse>> 
             trace->error = response.error;
         } else if (tooLarge) {
             response.error = QCoreApplication::translate("LlamaClient", "The server response exceeded the reasonable size (%1 MB)").arg(kMaxResponseBytes / (1024 * 1024));
+            trace->error = response.error;
+        } else if (state->aborted) {
+            response.error = QStringLiteral("Operation canceled");
             trace->error = response.error;
         } else if (reply->error() != QNetworkReply::NoError) {
             QString error;
@@ -452,6 +480,8 @@ void LlamaClient::startPostStream(const std::shared_ptr<QPromise<HttpResponse>> 
 
 void LlamaClient::abort()
 {
+    if (auto state = m_activeStreamState.lock())
+        state->aborted = true;
     if (m_currentReply)
         m_currentReply->abort();
     if (m_connectSocket) {

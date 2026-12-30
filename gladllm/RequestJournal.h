@@ -37,6 +37,9 @@ public:
         QString excerpt;  ///< the reply's head, capped
     };
 
+    static constexpr int kMaxRecords = 500;
+    static constexpr int kExcerptLimit = 1200;
+
     static RequestJournal &instance();
 
     void record(const Record &record);
@@ -64,8 +67,6 @@ private:
     mutable QMutex m_mutex;
     QList<Record> m_records;
     int m_droppedLines = 0;
-    static constexpr int kMaxRecords = 500;
-    static constexpr int kExcerptLimit = 1200;
 };
 
 }  // namespace gladllm

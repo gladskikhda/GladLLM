@@ -11,7 +11,9 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 
 #include <memory>
@@ -43,6 +45,7 @@ private slots:
     void aDeadServerIsReported();
     void anEmptyAddressIsReported();
     void aRefusedSecretStopsTheRequest();
+    void resetIgnoresStaleInFlightResponse();
 
 private:
     // Starts the mock server and returns the port it bound to.
@@ -203,6 +206,35 @@ void TestConnectionProbe::aRefusedSecretStopsTheRequest()
     QCOMPARE(probe.errorText(), QStringLiteral("Keychain denied access"));
     QVERIFY(!receivedConnection);
     QVERIFY(!server.hasPendingConnections());
+}
+
+void TestConnectionProbe::resetIgnoresStaleInFlightResponse()
+{
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    connect(&server, &QTcpServer::newConnection, &server, [&server]() {
+        QTcpSocket *socket = server.nextPendingConnection();
+        if (!socket)
+            return;
+        QTimer::singleShot(150, socket, [socket]() {
+            const QByteArray body = QByteArrayLiteral("{\"data\":[{\"id\":\"m1\"}]}");
+            socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+            socket->flush();
+            socket->disconnectFromHost();
+        });
+    });
+
+    ConnectionProbe probe(*m_settings);
+    probe.probe(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()), QString());
+    QVERIFY(probe.running());
+    probe.reset();
+    QVERIFY(!probe.running());
+
+    QTest::qWait(300);
+    QVERIFY(!probe.ok());
+    QCOMPARE(probe.httpStatus(), 0);
+    QCOMPARE(probe.modelCount(), 0);
+    QVERIFY(probe.errorText().isEmpty());
 }
 
 int main(int argc, char *argv[])

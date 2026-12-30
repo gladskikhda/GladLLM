@@ -24,8 +24,10 @@ struct ResolvedConnection {
         config.apiKey = apiKey;
         config.baseUrl = baseUrl;
         config.modelId = modelId;
-        config.connectionTimeoutMs = connectionTimeoutMs;
-        config.responseTimeoutMs = responseTimeoutMs;
+        if (connectionTimeoutMs > 0)
+            config.connectionTimeoutMs = connectionTimeoutMs;
+        if (responseTimeoutMs > 0)
+            config.responseTimeoutMs = responseTimeoutMs;
         return config;
     }
 };

@@ -42,6 +42,13 @@ void ConnectionProbe::setSecretProvider(const SecretProvider &provider)
 
 void ConnectionProbe::probe(const QString &baseUrl, const QString &apiKey)
 {
+    const quint64 generation = ++m_generation;
+    if (m_activeReply) {
+        m_activeReply->disconnect(this);
+        m_activeReply->abort();
+        m_activeReply.clear();
+    }
+
     m_running = true;
     m_ok = false;
     m_httpStatus = 0;
@@ -64,12 +71,12 @@ void ConnectionProbe::probe(const QString &baseUrl, const QString &apiKey)
     }
 
     if (!apiKey.isEmpty()) {
-        startRequest(url, apiKey);
+        startRequest(url, apiKey, generation);
         return;
     }
 
     if (!m_secretProvider) {
-        startRequest(url, QString());
+        startRequest(url, QString(), generation);
         return;
     }
 
@@ -77,20 +84,28 @@ void ConnectionProbe::probe(const QString &baseUrl, const QString &apiKey)
     // so it happens in a worker and the request follows its answer.
     const SecretProvider provider = m_secretProvider;
     auto *watcher = new QFutureWatcher<SecretValue>(this);
-    connect(watcher, &QFutureWatcher<SecretValue>::finished, this, [this, watcher, url]() {
+    connect(watcher, &QFutureWatcher<SecretValue>::finished, this, [this, watcher, url, generation]() {
         watcher->deleteLater();
+        if (generation != m_generation)
+            return;
         const SecretValue secret = watcher->result();
         if (isSecretBlocked(secret.status)) {
             finish(false, secret.error.isEmpty() ? tr("The system secret store did not give the API key") : secret.error);
             return;
         }
-        startRequest(url, secret.value);
+        startRequest(url, secret.value, generation);
     });
     watcher->setFuture(QtConcurrent::run([provider]() { return provider(SecretKind::EndpointKey, QString()); }));
 }
 
 void ConnectionProbe::reset()
 {
+    ++m_generation;
+    if (m_activeReply) {
+        m_activeReply->disconnect(this);
+        m_activeReply->abort();
+        m_activeReply.clear();
+    }
     m_running = false;
     m_ok = false;
     m_httpStatus = 0;
@@ -100,8 +115,10 @@ void ConnectionProbe::reset()
     emit probeFinished();
 }
 
-void ConnectionProbe::startRequest(const QUrl &url, const QString &apiKey)
+void ConnectionProbe::startRequest(const QUrl &url, const QString &apiKey, quint64 generation)
 {
+    if (generation != m_generation)
+        return;
     if (!m_network)
         m_network = new QNetworkAccessManager(this);
 
@@ -110,11 +127,17 @@ void ConnectionProbe::startRequest(const QUrl &url, const QString &apiKey)
     if (!apiKey.isEmpty())
         options.authorization = "Bearer " + apiKey.toUtf8();
 
-    m_timer.start();
+    QElapsedTimer timer;
+    timer.start();
     QNetworkReply *reply = m_network->get(HttpClient::makeRequest(url, options));
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    m_activeReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, timer, generation]() {
+        if (m_activeReply == reply)
+            m_activeReply.clear();
         reply->deleteLater();
-        m_latencyMs = int(m_timer.elapsed());
+        if (generation != m_generation)
+            return;
+        m_latencyMs = int(timer.elapsed());
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         m_httpStatus = status;
         const QByteArray body = reply->readAll();

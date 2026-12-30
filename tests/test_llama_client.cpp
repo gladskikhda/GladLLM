@@ -15,6 +15,7 @@
 
 #include "gladllm/LlamaClient.h"
 #include "gladllm/RequestJournal.h"
+#include "gladllm/ResolvedConnection.h"
 
 using namespace gladllm;
 
@@ -614,6 +615,64 @@ private slots:
             const QJsonObject obj = QJsonDocument::fromJson(c).object();
             QVERIFY(!obj.value(QStringLiteral("choices")).toArray().first().toObject().value(QStringLiteral("text")).toString().isEmpty());
         }
+    }
+
+    void resolvedConnectionPreservesDefaultTimeouts()
+    {
+        ResolvedConnection conn;
+        conn.baseUrl = QStringLiteral("http://127.0.0.1:8080");
+        const ConnectionConfig cfg = conn.toConnectionConfig();
+        QVERIFY(cfg.connectionTimeoutMs > 0);
+        QVERIFY(cfg.responseTimeoutMs > 0);
+    }
+
+    void postJsonWithZeroConnectionTimeoutSucceeds()
+    {
+        QVERIFY2(startMock({}) != 0, "the mock did not report a listening port");
+        LlamaClient client;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(m_mockPort));
+        QFuture<HttpResponse> future = client.postJson(url, QByteArrayLiteral("{\"messages\":[]}"), QString(), QStringLiteral("m"), 0, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 10000);
+        QVERIFY2(future.result().success, qPrintable(future.result().error));
+    }
+
+    void requestJournalTruncatesOversizedExcerpt()
+    {
+        const QByteArray bigText(RequestJournal::kExcerptLimit * 3, 'x');
+        const QByteArray json = QByteArrayLiteral("{\"choices\":[{\"message\":{\"content\":\"") + bigText + QByteArrayLiteral("\"}}]}");
+        const QString excerpt = RequestJournal::excerptOf(json);
+        QVERIFY(excerpt.size() <= RequestJournal::kExcerptLimit + 1);
+        QVERIFY(excerpt.endsWith(QStringLiteral("…")));
+    }
+
+    void streamAbortDuringFinalDrainReturnsCanceled()
+    {
+        SseTestServer server;
+        server.onRequest = [](QTcpSocket *socket, const QByteArray &) {
+            const QByteArray body = QByteArrayLiteral("data: {\"a\":1}\n\ndata: {\"a\":2}\n\n");
+            socket->write("HTTP/1.1 200 OK\r\n"
+                          "Content-Type: text/event-stream\r\n"
+                          "Content-Length: " +
+                          QByteArray::number(body.size()) +
+                          "\r\n"
+                          "Connection: close\r\n\r\n" +
+                          body);
+            socket->flush();
+            socket->disconnectFromHost();
+        };
+        QVERIFY(server.start());
+
+        LlamaClient client;
+        int seen = 0;
+        const QUrl url = LlamaClient::endpointUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.port()));
+        QFuture<HttpResponse> future = client.postJsonStream(url, QByteArrayLiteral("{\"stream\":true}"), QString(), QString(), 5000, 5000, [&client, &seen](const QByteArray &) {
+            ++seen;
+            client.abort();
+        });
+
+        QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 10000);
+        QCOMPARE(seen, 1);
+        QVERIFY(!future.result().success);
     }
 
 private:
