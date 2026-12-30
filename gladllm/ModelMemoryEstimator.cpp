@@ -8,6 +8,7 @@
 #include <QString>
 #include <QVariant>
 
+#include <cmath>
 #include <cstring>
 
 #include "gladllm/ModelMemoryEstimator.h"
@@ -77,18 +78,22 @@ public:
     {
         qint64 window = kInitialHeaderBytes;
         while (true) {
+            out.clear();
+            tensorNames.clear();
             if (!m_file.open(QIODevice::ReadOnly)) {
                 error = m_file.errorString();
                 return false;
             }
             m_data = m_file.read(window);
             m_file.close();
+            const bool eofReached = m_data.size() < window;
 
             m_truncated = false;
+            m_malformed = false;
             m_tensorCount = 0;
             QString localError;
             const bool ok = parse(out, tensorNames, localError);
-            if (!m_truncated) {
+            if (!m_truncated || m_malformed || eofReached) {
                 if (!ok)
                     error = localError;
                 return ok;
@@ -142,8 +147,8 @@ private:
                 return false;
             }
             QVariant value;
-            if (!takeValue(in, type, value)) {
-                error = QStringLiteral("truncated metadata value");
+            if (!takeValue(in, type, value, 0)) {
+                error = m_malformed ? QStringLiteral("malformed metadata value") : QStringLiteral("truncated metadata value");
                 return false;
             }
             out.insert(key, value);
@@ -233,7 +238,9 @@ private:
         return true;
     }
 
-    bool takeValue(QDataStream &in, quint32 type, QVariant &value) const
+    static constexpr int kMaxArrayDepth = 16;
+
+    bool takeValue(QDataStream &in, quint32 type, QVariant &value, int depth = 0) const
     {
         switch (type) {
         case Uint8: {
@@ -340,6 +347,10 @@ private:
             return true;
         }
         case Array: {
+            if (depth >= kMaxArrayDepth) {
+                m_malformed = true;
+                return false;
+            }
             quint32 elemType = 0;
             if (!takeUint32(in, elemType))
                 return false;
@@ -356,19 +367,19 @@ private:
             } else if (elemType == Array) {
                 for (quint64 i = 0; i < count; ++i) {
                     QVariant ignored;
-                    if (!takeValue(in, elemType, ignored))
+                    if (!takeValue(in, elemType, ignored, depth + 1))
                         return false;
                 }
                 value = QVariant();
             } else {
                 const int size = scalarSize(elemType);
                 if (size <= 0) {
-                    m_truncated = true;
+                    m_malformed = true;
                     return false;
                 }
                 for (quint64 i = 0; i < count; ++i) {
                     QVariant ignored;
-                    if (!takeValue(in, elemType, ignored))
+                    if (!takeValue(in, elemType, ignored, depth + 1))
                         return false;
                     Q_UNUSED(ignored);
                 }
@@ -377,7 +388,7 @@ private:
             return true;
         }
         default:
-            m_truncated = true;
+            m_malformed = true;
             return false;
         }
     }
@@ -409,6 +420,7 @@ private:
     QFile m_file;
     quint64 m_tensorCount = 0;
     mutable bool m_truncated = false;
+    mutable bool m_malformed = false;
 };
 
 qint64 readIntMeta(const QHash<QString, QVariant> &meta, const QStringList &arches, const QStringList &keys)
@@ -484,12 +496,42 @@ qint64 computeBytesPerToken(const ModelMemoryShape &shape)
     return bytes;
 }
 
-QString cacheType(const QString &type)
+double kvCacheBytesPerElement(const QString &type)
 {
-    const QString t = type.trimmed();
-    if (t.contains(QLatin1String("f32"), Qt::CaseInsensitive))
-        return QStringLiteral("f32");
-    return QStringLiteral("f16");
+    const QString t = type.trimmed().toLower();
+    if (t.isEmpty() || t == QLatin1String("f16") || t == QLatin1String("bf16"))
+        return 2.0;
+    if (t == QLatin1String("f32"))
+        return 4.0;
+    if (t == QLatin1String("q8_0"))
+        return 34.0 / 32.0;
+    if (t == QLatin1String("q5_1"))
+        return 24.0 / 32.0;
+    if (t == QLatin1String("q5_0"))
+        return 22.0 / 32.0;
+    if (t == QLatin1String("q4_1"))
+        return 20.0 / 32.0;
+    if (t == QLatin1String("q4_0"))
+        return 18.0 / 32.0;
+    return 2.0;
+}
+
+int legacyBytesPerValue(double kBpv, double vBpv)
+{
+    if (kBpv >= 3.9 || vBpv >= 3.9)
+        return 4;
+    if (kBpv <= 1.1 && vBpv <= 1.1)
+        return 1;
+    return 2;
+}
+
+QString findCacheTypeText(const LaunchProfile &launch, const QString &longName, const QString &shortName)
+{
+    if (const LaunchParameter *row = launch.find(longName); row && row->kind == LaunchValueKind::Text)
+        return row->value.toString();
+    if (const LaunchParameter *row = launch.find(shortName); row && row->kind == LaunchValueKind::Text)
+        return row->value.toString();
+    return QString();
 }
 
 }  // namespace
@@ -533,7 +575,9 @@ ModelMemoryEstimate estimateMemory(const ModelMemoryShape &shape, const ModelMem
     e.nKvHead = shape.nKvHead;
     e.headDim = shape.headDim;
 
-    const qint64 kvPerToken = shape.kvBytesPerToken > 0 ? shape.kvBytesPerToken : 2LL * e.nKvLayer * shape.nKvHead * shape.headDim * e.bytesPerValue;
+    const double kBpv = budget.bytesPerKValue > 0.0 ? budget.bytesPerKValue : double(budget.bytesPerValue);
+    const double vBpv = budget.bytesPerVValue > 0.0 ? budget.bytesPerVValue : double(budget.bytesPerValue);
+    const qint64 kvPerToken = shape.kvBytesPerToken > 0 ? shape.kvBytesPerToken : static_cast<qint64>(std::llround(double(e.nKvLayer) * shape.nKvHead * shape.headDim * (kBpv + vBpv)));
     e.kvCacheBytes = kvPerToken * e.ctxSize + shape.kvBytesFixed;
 
     const qint64 perToken = shape.workingSetBytesPerToken > 0 ? shape.workingSetBytesPerToken : computeBytesPerToken(shape) * kWorkingSetPercent / 100;
@@ -593,11 +637,9 @@ ModelMemoryBudget budgetFromLaunch(const LaunchProfile &launch, int visionTokens
         budget.ctxSize = int(row->value.toDouble());
     if (const LaunchParameter *row = launch.find(QStringLiteral("ubatch-size")); row && row->kind == LaunchValueKind::Number)
         budget.ubatchTokens = int(row->value.toDouble());
-    const LaunchParameter *cacheK = launch.find(QStringLiteral("cache-type-k"));
-    const LaunchParameter *cacheV = launch.find(QStringLiteral("cache-type-v"));
-    if ((cacheK && cacheK->kind == LaunchValueKind::Text && cacheType(cacheK->value.toString()) == QLatin1String("f32")) ||
-        (cacheV && cacheV->kind == LaunchValueKind::Text && cacheType(cacheV->value.toString()) == QLatin1String("f32")))
-        budget.bytesPerValue = 4;
+    budget.bytesPerKValue = kvCacheBytesPerElement(findCacheTypeText(launch, QStringLiteral("cache-type-k"), QStringLiteral("-ctk")));
+    budget.bytesPerVValue = kvCacheBytesPerElement(findCacheTypeText(launch, QStringLiteral("cache-type-v"), QStringLiteral("-ctv")));
+    budget.bytesPerValue = legacyBytesPerValue(budget.bytesPerKValue, budget.bytesPerVValue);
     budget.visionTokens = visionTokens;
     return budget;
 }
@@ -669,9 +711,9 @@ ModelMemoryEstimate estimateModelMemory(const QString &modelPath, int ctxSize, c
     ModelMemoryBudget budget;
     budget.ctxSize = ctxSize <= 0 ? kDefaultCtxSize : ctxSize;
     budget.ubatchTokens = ubatchTokens;
-    const QString kt = cacheType(cacheTypeK);
-    const QString vt = cacheType(cacheTypeV);
-    budget.bytesPerValue = (kt == QLatin1String("f32") || vt == QLatin1String("f32")) ? 4 : 2;
+    budget.bytesPerKValue = kvCacheBytesPerElement(cacheTypeK);
+    budget.bytesPerVValue = kvCacheBytesPerElement(cacheTypeV);
+    budget.bytesPerValue = legacyBytesPerValue(budget.bytesPerKValue, budget.bytesPerVValue);
 
     ModelMemoryEstimate e = estimateMemory(shape, budget);
     e.valid = valid;

@@ -57,6 +57,8 @@ struct ModelMemoryBudget {
     int ctxSize = 8192;
     int ubatchTokens = 0;
     int bytesPerValue = 2;  // 2 = f16, 4 = f32
+    double bytesPerKValue = 0.0;
+    double bytesPerVValue = 0.0;
     int visionTokens = 0;
 };
 

@@ -229,6 +229,8 @@ private slots:
     void cpuOffloadSplitsWeightsByCardBudget();
     void cpuOffloadFalseLeavesEstimateUnchanged();
     void ramFloorLabelRoundsUpToWholeGib();
+    void quantizedKvCacheTypesAndShortFlags();
+    void ggufReaderRejectsTruncatedUnknownAndDeeplyNested();
 };
 
 void TestModelMemoryEstimator::parsesHparamsAndComputesKvCache()
@@ -572,6 +574,88 @@ void TestModelMemoryEstimator::ramFloorLabelRoundsUpToWholeGib()
     QCOMPARE(ramFloorLabelBytes(16396530752LL), 16LL * 1024 * 1024 * 1024);
     QCOMPARE(ramFloorLabelBytes(15LL * 1024 * 1024 * 1024), 15LL * 1024 * 1024 * 1024);
     QCOMPARE(ramFloorLabelBytes(1LL), 1LL * 1024 * 1024 * 1024);
+}
+
+void TestModelMemoryEstimator::quantizedKvCacheTypesAndShortFlags()
+{
+    QTemporaryDir dir;
+    const QString path = writeGguf(dir, ggufHeader(28, 32, 8, 4096), 0);
+    QVERIFY(!path.isEmpty());
+
+    const qint64 elements = 28LL * 8 * 128 * 8192;
+    const ModelMemoryEstimate q8 = estimateModelMemory(path, 8192, QStringLiteral("q8_0"), QStringLiteral("Q8_0"));
+    QCOMPARE(q8.bytesPerValue, 1);
+    QCOMPARE(q8.kvCacheBytes, static_cast<qint64>(std::llround(double(elements) * (34.0 / 32.0 + 34.0 / 32.0))));
+
+    const ModelMemoryEstimate q4 = estimateModelMemory(path, 8192, QStringLiteral("q4_0"), QStringLiteral("q4_0"));
+    QCOMPARE(q4.kvCacheBytes, static_cast<qint64>(std::llround(double(elements) * (18.0 / 32.0 + 18.0 / 32.0))));
+
+    const ModelMemoryEstimate mixed = estimateModelMemory(path, 8192, QStringLiteral("q5_0"), QStringLiteral("bf16"));
+    QCOMPARE(mixed.bytesPerValue, 2);
+    QCOMPARE(mixed.kvCacheBytes, static_cast<qint64>(std::llround(double(elements) * (22.0 / 32.0 + 2.0))));
+
+    LaunchProfile launch;
+    LaunchParameter ctk;
+    ctk.name = QStringLiteral("-ctk");
+    ctk.kind = LaunchValueKind::Text;
+    ctk.value = QStringLiteral("q8_0");
+    LaunchParameter ctv;
+    ctv.name = QStringLiteral("-ctv");
+    ctv.kind = LaunchValueKind::Text;
+    ctv.value = QStringLiteral("q4_0");
+    launch.parameters = {ctk, ctv};
+    const ModelMemoryBudget b = budgetFromLaunch(launch, 0);
+    QVERIFY(qFuzzyCompare(b.bytesPerKValue, 34.0 / 32.0));
+    QVERIFY(qFuzzyCompare(b.bytesPerVValue, 18.0 / 32.0));
+    QCOMPARE(b.bytesPerValue, 1);
+}
+
+void TestModelMemoryEstimator::ggufReaderRejectsTruncatedUnknownAndDeeplyNested()
+{
+    QTemporaryDir dir;
+    {
+        GgufWriter w;
+        w.b.append("GGUF", 4);
+        w.u32(3);
+        w.u64(0);
+        w.u64(1);
+        w.key(QStringLiteral("bad.key"), 99);  // unknown value type
+        const QString path = writeGguf(dir, w.b, 0);
+        const ModelMemoryEstimate e = estimateModelMemory(path, 4096, QString(), QString());
+        QVERIFY(!e.valid);
+        QVERIFY(e.error.contains(QStringLiteral("malformed")));
+    }
+    {
+        GgufWriter w;
+        w.b.append("GGUF", 4);
+        w.u32(3);
+        w.u64(0);
+        w.u64(1);
+        w.key(QStringLiteral("deep.arr"), 9);
+        for (int i = 0; i < 20; ++i) {
+            w.u32(9);  // Array
+            w.u64(1);  // count = 1
+        }
+        w.u32(4);  // Uint32
+        w.u64(1);
+        w.u32(7);
+        const QString path = writeGguf(dir, w.b, 0);
+        const ModelMemoryEstimate e = estimateModelMemory(path, 4096, QString(), QString());
+        QVERIFY(!e.valid);
+        QVERIFY(e.error.contains(QStringLiteral("malformed")));
+    }
+    {
+        GgufWriter w;
+        w.b.append("GGUF", 4);
+        w.u32(3);
+        w.u64(0);
+        w.u64(5);
+        w.k(QStringLiteral("llama.block_count"), 16);
+        const QString path = writeGguf(dir, w.b, 0);
+        const ModelMemoryEstimate e = estimateModelMemory(path, 4096, QString(), QString());
+        QVERIFY(!e.valid);
+        QVERIFY(e.error.contains(QStringLiteral("truncated")));
+    }
 }
 
 QTEST_MAIN(TestModelMemoryEstimator)
