@@ -88,6 +88,8 @@ qt_add_library(gladllm STATIC
     gladllm/LlamaClient.cpp
     gladllm/LlamaServerProcess.h
     gladllm/LlamaServerProcess.cpp
+    gladllm/LogDocumentSync.h
+    gladllm/LogDocumentSync.cpp
     gladllm/ModelCatalog.h
     gladllm/ModelCatalog.cpp
     gladllm/ModelDescriptor.h
@@ -127,6 +129,8 @@ qt_add_library(gladllm STATIC
     gladllm/RuntimeInstaller.cpp
     gladllm/RuntimeLocator.h
     gladllm/RuntimeLocator.cpp
+    gladllm/RuntimeLog.h
+    gladllm/RuntimeLog.cpp
     gladllm/RuntimePaths.h
     gladllm/RuntimePaths.cpp
     gladllm/RuntimeSettings.h
